@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ### Fixed
 - Standalone CLI breakpoint tools remain usable between debug sessions. Adding, removing, and clearing breakpoints after termination, stopping, disposal, or failed startup no longer try to synchronize with an inactive adapter; saved changes are applied on the next launch (#161).
 - The first state returned after a stop, step, or continue in VS Code includes the frame, call stack, and location. Previously it could be read before VS Code had selected a frame for the stop, reporting a pause with no frame or the previous stop's frame (#201).
+- Successful step and continue responses are recognized when the adapter leaves `command` empty or changes its casing, as Business Central's AL adapter does. Such sessions no longer stay marked as paused while running, and a state read overtaken by the end of a step is repeated instead of being returned empty (#202).
 
 ### Added
 - **Claude Code auto-registration** - Claude Code is now offered in the agent selection popup and configured via `~/.claude.json`'s user-scope `mcpServers` field. Claude Desktop connects via its Custom Connector UI instead of a static config file; the README's manual configuration section covers both.

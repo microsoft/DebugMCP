@@ -318,10 +318,17 @@ export class DebugSessionTracker implements vscode.Disposable {
 			return;
 		}
 		state.pendingResumes.delete(message.request_seq);
-		if (message.success !== true || message.command !== request.command) {
+		// The response is already correlated by request_seq. Some adapters leave
+		// `command` and `body` empty on success or change the command's casing:
+		// Business Central's AL adapter answers `next` and `continue` with
+		// `"command": null, "body": null`. Only a command naming another request
+		// rules the response out.
+		const command = message.command ?? undefined;
+		if (message.success !== true || (command !== undefined &&
+			(typeof command !== 'string' || command.toLowerCase() !== request.command.toLowerCase()))) {
 			return;
 		}
-		const body = message.body;
+		const body = message.body ?? undefined;
 		if (body !== undefined && !isRecord(body)) {
 			logger.warn('Ignoring malformed DAP resume response.');
 			return;

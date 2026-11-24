@@ -106,6 +106,30 @@ suite('Debug state right after a stop', () => {
 		assert.equal(state.currentLine, 2);
 	});
 
+	test('a read overtaken by a step reports the new stop, not an empty pause', async () => {
+		const executor = new DebuggingExecutor(tracker, 5_000);
+		stopped();
+		select(11);
+		// The adapter answers the stack request only once the step has finished:
+		// the new stop is observed while the read of the old one is in flight.
+		let requests = 0;
+		session.customRequest = async () => {
+			if (++requests === 1) {
+				stopped();
+				setTimeout(() => select(12), 40);
+				return { stackFrames: [frame(11, 'work', 1)] };
+			}
+			return { stackFrames: [frame(12, 'next', 2)] };
+		};
+
+		const state = await executor.getCurrentDebugState();
+
+		assert.equal(state.isPaused(), true);
+		assert.equal(state.frameId, 12);
+		assert.equal(state.frameName, 'next');
+		assert.equal(state.currentLine, 2);
+	});
+
 	test('a stop without any frame is reported as paused after one grace period', async () => {
 		const executor = new DebuggingExecutor(tracker, 80);
 		stopped();

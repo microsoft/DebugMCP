@@ -71,6 +71,10 @@ export class DebuggingExecutor implements IDebuggingExecutor {
     // full, and only once.
     private static readonly FRAME_SELECTION_GRACE_MS = 2_000;
 
+    // A state read that a new stop overtakes is repeated; the bound keeps a
+    // target that keeps moving from holding the caller.
+    private static readonly MAX_STATE_READS = 3;
+
     constructor(
         private readonly sessionTracker?: DebugSessionTracker,
         private readonly frameSelectionGraceMs: number = DebuggingExecutor.FRAME_SELECTION_GRACE_MS
@@ -410,6 +414,10 @@ export class DebuggingExecutor implements IDebuggingExecutor {
      * Get current debugging state
      */
     public async getCurrentDebugState(numNextLines: number = 3): Promise<DebugState> {
+        return this.readDebugState(numNextLines, 1);
+    }
+
+    private async readDebugState(numNextLines: number, attempt: number): Promise<DebugState> {
         const state = new DebugState();
         
         try {
@@ -453,8 +461,16 @@ export class DebuggingExecutor implements IDebuggingExecutor {
                 const paused = sessionActive && currentSession
                     ? this.sessionTracker?.getPausedState(currentSession.id, currentItem?.threadId) ?? null
                     : null;
+                const executionMoved = this.sessionTracker?.getRevision(activeSession.id) !== revision;
+                if (executionMoved && paused === true && currentSession?.id === activeSession.id &&
+                    attempt < DebuggingExecutor.MAX_STATE_READS) {
+                    // The read began before a stop and finished after it (a step
+                    // completed meanwhile), so it holds no frame for that stop.
+                    // Returning it would present the new stop without a frame.
+                    return await this.readDebugState(numNextLines, attempt + 1);
+                }
                 if (!sessionActive || currentSession?.id !== activeSession.id || paused === false ||
-                    this.sessionTracker?.getRevision(activeSession.id) !== revision ||
+                    executionMoved ||
                     !currentItem || !('frameId' in currentItem) ||
                     !activeStackItem || !('frameId' in activeStackItem) ||
                     currentItem.frameId !== activeStackItem.frameId || currentItem.threadId !== activeStackItem.threadId) {
