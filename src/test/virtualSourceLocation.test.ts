@@ -140,6 +140,30 @@ suite('Virtual source documents (AL .dal)', () => {
 		});
 	}
 
+	test('a virtual document that cannot be opened yet still takes a breakpoint, with a note', async () => {
+		// Business Central serves a .dal source only once the session has stopped.
+		provider.dispose();
+		provider = vscode.workspace.registerTextDocumentContentProvider(scheme, {
+			provideTextDocumentContent: () => { throw new Error('GetSourceContent failed on the server'); }
+		});
+
+		const breakpoint = await handler().handleAddBreakpoint({ fileFullPath: spacedSource, line: 81 });
+		const logpoint = await handler().handleAddLogpoint({ fileFullPath: spacedSource, line: 82, logMessage: 'reached' });
+
+		assert.match(breakpoint, /Breakpoint added at .*:81/);
+		assert.match(breakpoint, /could not be opened, so line 81 was not checked/);
+		assert.match(logpoint, /Logpoint added at .*:82/);
+		assert.match(logpoint, /could not be opened, so line 82 was not checked/);
+		assert.deepEqual(sourceBreakpoints().map(item => item.location.range.start.line + 1).sort(), [81, 82]);
+	});
+
+	test('a missing file on disk is still rejected', async () => {
+		await assert.rejects(
+			handler().handleAddBreakpoint({ fileFullPath: `${__filename}.missing`, line: 1 }),
+			/Error adding breakpoint/
+		);
+	});
+
 	test('remove_breakpoint still reports a location without a breakpoint', async () => {
 		await handler().handleAddBreakpoint({ fileFullPath: spacedSource, line: 7 });
 

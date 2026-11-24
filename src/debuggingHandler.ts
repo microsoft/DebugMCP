@@ -5,7 +5,7 @@ import { DebugConfigurationManager, IDebugConfigurationManager } from './utils/d
 import { DebugState } from './debugState';
 import { IDebuggingExecutor } from './debuggingExecutor';
 import { logger } from './utils/logger';
-import { sourceFileName } from './utils/sourceUri';
+import { isSourceUri, sourceFileName } from './utils/sourceUri';
 import { withTimeout } from './utils/withTimeout';
 import { IDebugOutputQuery } from './utils/debugOutputBuffer';
 import {
@@ -475,18 +475,49 @@ export class DebuggingHandler implements IDebuggingHandler {
 
             // Validate the line exists so we fail clearly instead of setting an
             // unbound breakpoint past the end of the file.
-            const lineCount = await this.getFileLineCount(fileFullPath);
-            if (line > lineCount) {
-                throw new Error(`Line ${line} is out of range: ${fileFullPath} has ${lineCount} lines.`);
-            }
+            const lineCaveat = await this.checkLineInSource(fileFullPath, line);
 
             await this.executor.addBreakpoint(fileFullPath, line, condition);
 
             const conditionInfo = condition ? ` (condition: ${condition})` : '';
-            return `Breakpoint added at ${fileFullPath}:${line}${conditionInfo}${await this.sessionCaveat()}`;
+            return `Breakpoint added at ${fileFullPath}:${line}${conditionInfo}${lineCaveat}${await this.sessionCaveat()}`;
         } catch (error) {
             throw new Error(`Error adding breakpoint: ${error}`);
         }
+    }
+
+    /**
+     * Reject a line past the end of the source, returning a note for the caller
+     * when the line could not be checked.
+     *
+     * A virtual document is not always readable when a breakpoint is set:
+     * Business Central serves a `.dal` source only once its debug session has
+     * stopped. Refusing the breakpoint then would make it impossible to arm one
+     * before the first stop, so an unreadable virtual source is left unchecked
+     * and reported as such. A missing file on disk is still an error.
+     */
+    private async checkLineInSource(fileFullPath: string, line: number): Promise<string> {
+        let lineCount: number;
+        try {
+            lineCount = await this.getFileLineCount(fileFullPath);
+        } catch (error) {
+            if (!isSourceUri(fileFullPath)) {
+                throw error;
+            }
+            logger.warn(
+                `Could not open ${fileFullPath} to validate line ${line}: ` +
+                    `${error instanceof Error ? error.message : String(error)}`
+            );
+            return (
+                `\n\nNOTE: the virtual document could not be opened, so line ${line} was not checked against it. ` +
+                'Some debuggers only serve such sources once the session has stopped. ' +
+                'If the URI or line is wrong, this breakpoint will never be hit.'
+            );
+        }
+        if (line > lineCount) {
+            throw new Error(`Line ${line} is out of range: ${fileFullPath} has ${lineCount} lines.`);
+        }
+        return '';
     }
 
     /**
@@ -530,15 +561,12 @@ export class DebuggingHandler implements IDebuggingHandler {
 
             // Validate the line exists so we fail clearly instead of setting an
             // unbound logpoint past the end of the file.
-            const lineCount = await this.getFileLineCount(fileFullPath);
-            if (line > lineCount) {
-                throw new Error(`Line ${line} is out of range: ${fileFullPath} has ${lineCount} lines.`);
-            }
+            const lineCaveat = await this.checkLineInSource(fileFullPath, line);
 
             await this.executor.addBreakpoint(fileFullPath, line, condition, logMessage);
 
             const conditionInfo = condition ? ` (condition: ${condition})` : '';
-            return `Logpoint added at ${fileFullPath}:${line}${conditionInfo}${await this.sessionCaveat()}`;
+            return `Logpoint added at ${fileFullPath}:${line}${conditionInfo}${lineCaveat}${await this.sessionCaveat()}`;
         } catch (error) {
             throw new Error(`Error adding logpoint: ${error}`);
         }

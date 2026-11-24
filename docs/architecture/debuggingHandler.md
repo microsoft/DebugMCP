@@ -125,6 +125,11 @@ to remove, it asks the executor for the canonical form of the requested location
 written with a literal space matches the same URI written with `%20`. Breakpoint listings
 show the decoded file name.
 
+A breakpoint's line is validated against the source when it can be read. A virtual document
+that cannot be opened yet (Business Central serves `.dal` sources only once the session has
+stopped) still takes the breakpoint, with a note that the line was not checked; a missing file
+on disk remains an error.
+
 ### Root Cause Analysis
 
 When debugging stops, the handler prompts AI agents to consider whether they found the root cause or just a symptom, encouraging deeper investigation.

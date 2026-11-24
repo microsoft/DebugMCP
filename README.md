@@ -289,6 +289,10 @@ workspace.
 When execution stops in a virtual document, the debug state reports the same URI as
 `fileFullPath`, so it can be passed back to the breakpoint tools unchanged.
 
+Some debuggers serve a virtual source only once the session has stopped. A breakpoint can
+still be set in it beforehand: the line is not validated in that case, and the tool result
+says so.
+
 ## Configuration
 
 ### MCP Server Configuration (Recommended)

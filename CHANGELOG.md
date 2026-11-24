@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - Standalone CLI breakpoint tools remain usable between debug sessions. Adding, removing, and clearing breakpoints after termination, stopping, disposal, or failed startup no longer try to synchronize with an inactive adapter; saved changes are applied on the next launch (#161).
 - A stop in a virtual document now reports its source location. `fileFullPath` is the document URI in the form the breakpoint tools accept, alongside the file name, current line, and following lines.
 - `remove_breakpoint` finds a breakpoint in a virtual document whether its URI is written with literal spaces or percent-encoded, and `list_breakpoints` shows the decoded file name.
+- `add_breakpoint` and `add_logpoint` accept a virtual document that cannot be opened yet instead of failing. The line is then not checked, and the result says so. Business Central serves a `.dal` source only once its session has stopped, which made it impossible to set a breakpoint there before the first stop.
 
 ### Added
 - Breakpoint, logpoint, and removal tools now support VS Code virtual-document URIs, including Business Central `al-preview:` `.dal` sources. An optional `workingDirectory` selects the correct workspace when multiple editor windows are open.
