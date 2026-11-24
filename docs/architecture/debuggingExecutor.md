@@ -161,6 +161,16 @@ necessarily the physical stop at the top of the stack. The call stack retains
 adapter order. If the selected frame is absent from the bounded stack response,
 its name and source remain unavailable rather than borrowing top-frame metadata.
 
+A stopped event is observed before VS Code has requested the call stack and
+selected a frame for it. A state read in that gap waits, bounded, for the frame
+selection of the latest stop (`DebugSessionTracker.waitForFrameSelection()`), so
+the first state after a stop, step, or continue carries the frame, call stack,
+and location rather than an empty or previous-stop context. A stop that never
+gets a frame is waited for once and then reported as a frameless pause.
+A read that began before a stop and finished after it (a step completed while
+the stack request was in flight) holds no frame for that stop; it is repeated,
+bounded, instead of being returned as the new stop's state.
+
 Frame/thread context is populated before source lookup. A missing or unreadable
 source does not discard that context or mean that execution is running. Paused
 status is also independent of frames: an observed stop with an empty stack still
@@ -173,6 +183,9 @@ not establish a pause.
 resume responses. Adapters need not emit `continued` for client-requested
 execution. The tracker records outbound resume requests and clears paused state
 only on their successful matching responses, respecting thread-specific resumes.
+Responses are matched by `request_seq`; an empty or differently cased `command`
+does not rule one out, because some adapters (Business Central's AL adapter)
+answer `next` and `continue` with `"command": null`.
 Failed or unrelated responses do not resume execution. Stops newer than the
 request remain observable even if they arrive before its response. Pending
 request correlation is bounded and is discarded with the session.
