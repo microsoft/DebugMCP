@@ -66,7 +66,15 @@ export class DebuggingExecutor implements IDebuggingExecutor {
     // Kept small relative to the router/tool backstops so it fails fast.
     private static readonly DAP_REQUEST_TIMEOUT_MS = 30_000;
 
-    constructor(private readonly sessionTracker?: DebugSessionTracker) {}
+    // How long a state read waits for VS Code to select a frame after a stop
+    // was observed on the wire. Only a stop that never gets a frame pays it in
+    // full, and only once.
+    private static readonly FRAME_SELECTION_GRACE_MS = 2_000;
+
+    constructor(
+        private readonly sessionTracker?: DebugSessionTracker,
+        private readonly frameSelectionGraceMs: number = DebuggingExecutor.FRAME_SELECTION_GRACE_MS
+    ) {}
 
     public getDebugOutput(query: IDebugOutputQuery): ReturnType<DebugOutputBuffer['read']> {
         if (!this.sessionTracker) {
@@ -409,7 +417,12 @@ export class DebuggingExecutor implements IDebuggingExecutor {
             if (activeSession && !this.sessionTracker?.hasSessionEnded(activeSession)) {
                 state.sessionActive = true;
                 state.updateConfigurationName(activeSession.configuration.name ?? null);
-                
+
+                // A stop is observed on the wire before VS Code has fetched the
+                // call stack and selected a frame for it. Reading now would
+                // report a pause without frame, stack or location.
+                await this.sessionTracker?.waitForFrameSelection(activeSession.id, this.frameSelectionGraceMs);
+
                 const selectedItem = vscode.debug.activeStackItem;
                 const activeStackItem = selectedItem?.session.id === activeSession.id ? selectedItem : undefined;
                 const revision = this.sessionTracker?.getRevision(activeSession.id);
