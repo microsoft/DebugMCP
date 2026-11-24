@@ -286,6 +286,9 @@ file, including Business Central dependency objects such as
 pass `workingDirectory` with the virtual URI so DebugMCP routes the operation to the correct
 workspace.
 
+When execution stops in a virtual document, the debug state reports the same URI as
+`fileFullPath`, so it can be passed back to the breakpoint tools unchanged.
+
 ## Configuration
 
 ### MCP Server Configuration (Recommended)
@@ -649,4 +652,3 @@ If DebugMCP has helped you debug faster, please consider giving it a star on Git
 ## License
 
 MIT License - See [LICENSE](LICENSE.txt) for details
-This extension was created by **Oz Zafar**, **Ori Bar-Ilan** and **Karin Brisker**.

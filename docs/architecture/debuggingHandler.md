@@ -115,9 +115,15 @@ the underlying request is not cancelled. Polling stops when the call returns.
 ### Virtual source documents
 
 Breakpoint and logpoint locations may be native paths or VS Code virtual-document URIs.
-`src/utils/sourceUri.ts` keeps custom schemes intact instead of converting them into malformed
+`src/utils/vscodeSourceUri.ts` keeps custom schemes intact instead of converting them into malformed
 `file:` URIs. This is required for language-extension sources such as Business Central `.dal`
 documents served through the `al-preview:` scheme.
+
+The handler stays host-neutral and does not parse URIs itself; it only uses the text helpers in
+`src/utils/sourceUri.ts`, which are also bundled into the standalone CLI. Before looking up a breakpoint
+to remove, it asks the executor for the canonical form of the requested location, so a URI
+written with a literal space matches the same URI written with `%20`. Breakpoint listings
+show the decoded file name.
 
 ### Root Cause Analysis
 

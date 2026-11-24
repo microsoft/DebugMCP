@@ -161,6 +161,13 @@ necessarily the physical stop at the top of the stack. The call stack retains
 adapter order. If the selected frame is absent from the bounded stack response,
 its name and source remain unavailable rather than borrowing top-frame metadata.
 
+A frame's source path may be a native path or a URI. Adapters for virtual
+documents (for example Business Central `al-preview:` `.dal` sources) report a
+URI; it is opened through its content provider and reported as the canonical
+URI string, the same form `getBreakpoints()` uses and the breakpoint tools
+accept. `normalizeSourceLocation()` maps a caller-supplied path or URI to that
+form, so different spellings of one URI compare equal.
+
 Frame/thread context is populated before source lookup. A missing or unreadable
 source does not discard that context or mean that execution is running. Paused
 status is also independent of frames: an observed stop with an empty stack still

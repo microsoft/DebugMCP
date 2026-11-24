@@ -5,7 +5,7 @@ import { DebugConfigurationManager, IDebugConfigurationManager } from './utils/d
 import { DebugState } from './debugState';
 import { IDebuggingExecutor } from './debuggingExecutor';
 import { logger } from './utils/logger';
-import { isSourceUri } from './utils/sourceUri';
+import { sourceFileName } from './utils/sourceUri';
 import { withTimeout } from './utils/withTimeout';
 import { IDebugOutputQuery } from './utils/debugOutputBuffer';
 import {
@@ -551,11 +551,13 @@ export class DebuggingHandler implements IDebuggingHandler {
         const { fileFullPath, line } = args;
         
         try {
-
-            // Check if breakpoint exists at this location
+            // Check if breakpoint exists at this location. Compare in the
+            // executor's own form: a virtual-document URI can be written with a
+            // literal space or `%20` and still name the same source.
+            const location = this.executor.normalizeSourceLocation?.(fileFullPath) ?? fileFullPath;
             const breakpoints = this.executor.getBreakpoints();
             const existingBreakpoint = breakpoints.find(bp =>
-                bp.fileFullPath === fileFullPath && bp.line === line);
+                bp.fileFullPath === location && bp.line === line);
             
             if (!existingBreakpoint) {
                 return `No breakpoint found at ${fileFullPath}:${line}`;
@@ -581,7 +583,7 @@ export class DebuggingHandler implements IDebuggingHandler {
 
             let breakpointList = 'Active Breakpoints:\n';
             breakpoints.forEach((bp, index) => {
-                const fileName = bp.fileFullPath.split(/[/\\]/).pop();
+                const fileName = sourceFileName(bp.fileFullPath);
                 const conditionInfo = bp.condition ? ` (condition: ${bp.condition})` : '';
                 const kind = bp.logMessage ? 'Logpoint' : 'Breakpoint';
                 const logInfo = bp.logMessage ? ` (log: ${bp.logMessage})` : '';

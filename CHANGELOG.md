@@ -8,10 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 - Standalone CLI breakpoint tools remain usable between debug sessions. Adding, removing, and clearing breakpoints after termination, stopping, disposal, or failed startup no longer try to synchronize with an inactive adapter; saved changes are applied on the next launch (#161).
+- A stop in a virtual document now reports its source location. `fileFullPath` is the document URI in the form the breakpoint tools accept, alongside the file name, current line, and following lines.
+- `remove_breakpoint` finds a breakpoint in a virtual document whether its URI is written with literal spaces or percent-encoded, and `list_breakpoints` shows the decoded file name.
 
 ### Added
-- Breakpoint, logpoint, and removal tools now support VS Code virtual-document URIs, including Business Central   sources. An optional  selects the correct workspace when multiple editor windows are open.
-- **Claude Code auto-registration** - Claude Code is now offered in the agent selection popup and configured via 's user-scope  field. Claude Desktop connects via its Custom Connector UI instead of a static config file; the README's manual configuration section covers both.
+- Breakpoint, logpoint, and removal tools now support VS Code virtual-document URIs, including Business Central `al-preview:` `.dal` sources. An optional `workingDirectory` selects the correct workspace when multiple editor windows are open.
+- **Claude Code auto-registration** - Claude Code is now offered in the agent selection popup and configured via `~/.claude.json`'s user-scope `mcpServers` field. Claude Desktop connects via its Custom Connector UI instead of a static config file; the README's manual configuration section covers both.
 
 ## [2.4.4] - 2026-10-25
 
