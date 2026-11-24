@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 
 import * as vscode from 'vscode';
+import * as fs from 'node:fs';
 import { DebugState, StackFrame } from './debugState';
 import { DebugBreakpoint, DebugConfiguration, DebugSessionInfo } from './debugTypes';
 import { logger } from './utils/logger';
@@ -8,6 +9,8 @@ import { withTimeout } from './utils/withTimeout';
 import { getDebugStartupContext, startDebuggingWithDiagnostics } from './utils/debugStartup';
 import { DebugSessionTracker } from './utils/debugSessionTracker';
 import { DebugOutputBuffer, IDebugOutputQuery } from './utils/debugOutputBuffer';
+import { isSourceUri } from './utils/sourceUri';
+import { toSourceText, toSourceUri } from './utils/vscodeSourceUri';
 
 /**
  * Outcome of dispatching `testing.debugAtCursor`.
@@ -54,6 +57,8 @@ export interface IDebuggingExecutor {
     getActiveFrameId?(): number | undefined;
     getDebugOutput?(query: IDebugOutputQuery): ReturnType<DebugOutputBuffer['read']>;
     waitForDebugSessionReady(timeoutMs: number, signal?: AbortSignal): Promise<'stopped' | 'terminated' | 'timeout' | 'no-session' | 'attached'>;
+    getFileLineCount?(fileFullPath: string): Promise<number>;
+    normalizeSourceLocation?(fileFullPath: string): string;
     dispose?(): Promise<void> | void;
 }
 
@@ -92,6 +97,29 @@ export class DebuggingExecutor implements IDebuggingExecutor {
                 `${Math.round(DebuggingExecutor.DAP_REQUEST_TIMEOUT_MS / 1000)}s (it may be unresponsive).`
             )
         );
+    }
+
+    /**
+     * Count the lines of a source file. Virtual documents are read through
+     * VS Code so their content provider is used; files on disk are read directly.
+     */
+    public async getFileLineCount(fileFullPath: string): Promise<number> {
+        if (isSourceUri(fileFullPath)) {
+            const document = await vscode.workspace.openTextDocument(toSourceUri(fileFullPath));
+            return document.lineCount;
+        }
+        const content = await fs.promises.readFile(fileFullPath, 'utf8');
+        return content.length === 0 ? 0 : content.split(/\r?\n/).length;
+    }
+
+    /**
+     * The form in which `getBreakpoints` and the debug state report a source
+     * location, so a caller-supplied path or URI can be compared with them.
+     * Different spellings of one virtual-document URI (a literal space versus
+     * `%20`, authority casing) map to the same text.
+     */
+    public normalizeSourceLocation(fileFullPath: string): string {
+        return toSourceText(toSourceUri(fileFullPath));
     }
 
     /**
@@ -362,7 +390,7 @@ export class DebuggingExecutor implements IDebuggingExecutor {
      */
     public async addBreakpoint(fileFullPath: string, line: number, condition?: string, logMessage?: string): Promise<void> {
         try {
-            const uri = vscode.Uri.file(fileFullPath);
+            const uri = toSourceUri(fileFullPath);
             const breakpoint = new vscode.SourceBreakpoint(
                 new vscode.Location(uri, new vscode.Position(line - 1, 0)),
                 true,
@@ -381,7 +409,7 @@ export class DebuggingExecutor implements IDebuggingExecutor {
      */
     public async removeBreakpoint(fileFullPath: string, line: number): Promise<void> {
         try {
-            const uri = vscode.Uri.file(fileFullPath);
+            const uri = toSourceUri(fileFullPath);
             const breakpoints = vscode.debug.breakpoints.filter(bp => {
                 if (bp instanceof vscode.SourceBreakpoint) {
                     return bp.location.uri.toString() === uri.toString() && 
@@ -539,9 +567,16 @@ export class DebuggingExecutor implements IDebuggingExecutor {
         numNextLines: number
     ): Promise<void> {
         try {
-            const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
+            // Adapters for virtual documents report a URI in `source.path` (for
+            // example Business Central's `al-preview:` sources). Treating that
+            // as a filesystem path would point at a file that does not exist.
+            const virtualSource = isSourceUri(filePath);
+            const uri = toSourceUri(filePath);
+            const doc = await vscode.workspace.openTextDocument(uri);
             const zeroBasedLine = Math.max(0, Math.min(line - 1, doc.lineCount - 1));
-            const fileName = filePath.split(/[/\\]/).pop() || '';
+            // Report a virtual source in the form the breakpoint tools accept.
+            const fileFullPath = virtualSource ? toSourceText(uri) : filePath;
+            const fileName = (virtualSource ? uri.path.split('/') : filePath.split(/[/\\]/)).pop() || '';
             const currentLineContent = doc.lineAt(zeroBasedLine).text.trim();
 
             // Collect the next non-empty lines for lookahead context.
@@ -555,7 +590,7 @@ export class DebuggingExecutor implements IDebuggingExecutor {
                 lineOffset++;
             }
 
-            state.updateLocation(filePath, fileName, line, currentLineContent, nextLines);
+            state.updateLocation(fileFullPath, fileName, line, currentLineContent, nextLines);
         } catch (error) {
             // Native/library frames or paths VS Code can't open won't resolve to
             // a document; degrade gracefully and leave location unset.
@@ -786,7 +821,7 @@ export class DebuggingExecutor implements IDebuggingExecutor {
             .filter((breakpoint): breakpoint is vscode.SourceBreakpoint =>
                 breakpoint instanceof vscode.SourceBreakpoint)
             .map(breakpoint => ({
-                fileFullPath: breakpoint.location.uri.fsPath,
+                fileFullPath: toSourceText(breakpoint.location.uri),
                 line: breakpoint.location.range.start.line + 1,
                 condition: breakpoint.condition,
                 logMessage: breakpoint.logMessage

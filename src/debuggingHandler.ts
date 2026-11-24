@@ -5,6 +5,7 @@ import { DebugConfigurationManager, IDebugConfigurationManager } from './utils/d
 import { DebugState } from './debugState';
 import { IDebuggingExecutor } from './debuggingExecutor';
 import { logger } from './utils/logger';
+import { isSourceUri, sourceFileName } from './utils/sourceUri';
 import { withTimeout } from './utils/withTimeout';
 import { IDebugOutputQuery } from './utils/debugOutputBuffer';
 import {
@@ -28,9 +29,9 @@ export interface IDebuggingHandler {
     handleContinue(): Promise<string>;
     handlePause(): Promise<string>;
     handleRestart(): Promise<string>;
-    handleAddBreakpoint(args: { fileFullPath: string; line: number; condition?: string }): Promise<string>;
-    handleAddLogpoint(args: { fileFullPath: string; line: number; logMessage: string; condition?: string }): Promise<string>;
-    handleRemoveBreakpoint(args: { fileFullPath: string; line: number }): Promise<string>;
+    handleAddBreakpoint(args: { fileFullPath: string; workingDirectory?: string; line: number; condition?: string }): Promise<string>;
+    handleAddLogpoint(args: { fileFullPath: string; workingDirectory?: string; line: number; logMessage: string; condition?: string }): Promise<string>;
+    handleRemoveBreakpoint(args: { fileFullPath: string; workingDirectory?: string; line: number }): Promise<string>;
     handleClearAllBreakpoints(): Promise<string>;
     handleListBreakpoints(): Promise<string>;
     handleGetVariables(args: { variableNames: string[]; scope?: 'local' | 'global' | 'all' }): Promise<string>;
@@ -464,7 +465,7 @@ export class DebuggingHandler implements IDebuggingHandler {
      * Add a breakpoint at specified location. An optional condition makes it a
      * conditional breakpoint that only pauses when the expression is true.
      */
-    public async handleAddBreakpoint(args: { fileFullPath: string; line: number; condition?: string }): Promise<string> {
+    public async handleAddBreakpoint(args: { fileFullPath: string; workingDirectory?: string; line: number; condition?: string }): Promise<string> {
         const { fileFullPath, line, condition } = args;
 
         try {
@@ -474,18 +475,49 @@ export class DebuggingHandler implements IDebuggingHandler {
 
             // Validate the line exists so we fail clearly instead of setting an
             // unbound breakpoint past the end of the file.
-            const lineCount = await this.getFileLineCount(fileFullPath);
-            if (line > lineCount) {
-                throw new Error(`Line ${line} is out of range: ${fileFullPath} has ${lineCount} lines.`);
-            }
+            const lineCaveat = await this.checkLineInSource(fileFullPath, line);
 
             await this.executor.addBreakpoint(fileFullPath, line, condition);
 
             const conditionInfo = condition ? ` (condition: ${condition})` : '';
-            return `Breakpoint added at ${fileFullPath}:${line}${conditionInfo}${await this.sessionCaveat()}`;
+            return `Breakpoint added at ${fileFullPath}:${line}${conditionInfo}${lineCaveat}${await this.sessionCaveat()}`;
         } catch (error) {
             throw new Error(`Error adding breakpoint: ${error}`);
         }
+    }
+
+    /**
+     * Reject a line past the end of the source, returning a note for the caller
+     * when the line could not be checked.
+     *
+     * A virtual document is not always readable when a breakpoint is set:
+     * Business Central serves a `.dal` source only once its debug session has
+     * stopped. Refusing the breakpoint then would make it impossible to arm one
+     * before the first stop, so an unreadable virtual source is left unchecked
+     * and reported as such. A missing file on disk is still an error.
+     */
+    private async checkLineInSource(fileFullPath: string, line: number): Promise<string> {
+        let lineCount: number;
+        try {
+            lineCount = await this.getFileLineCount(fileFullPath);
+        } catch (error) {
+            if (!isSourceUri(fileFullPath)) {
+                throw error;
+            }
+            logger.warn(
+                `Could not open ${fileFullPath} to validate line ${line}: ` +
+                    `${error instanceof Error ? error.message : String(error)}`
+            );
+            return (
+                `\n\nNOTE: the virtual document could not be opened, so line ${line} was not checked against it. ` +
+                'Some debuggers only serve such sources once the session has stopped. ' +
+                'If the URI or line is wrong, this breakpoint will never be hit.'
+            );
+        }
+        if (line > lineCount) {
+            throw new Error(`Line ${line} is out of range: ${fileFullPath} has ${lineCount} lines.`);
+        }
+        return '';
     }
 
     /**
@@ -516,7 +548,7 @@ export class DebuggingHandler implements IDebuggingHandler {
      * interpolated by the debug adapter) instead of pausing execution. An
      * optional condition only logs when the expression is true.
      */
-    public async handleAddLogpoint(args: { fileFullPath: string; line: number; logMessage: string; condition?: string }): Promise<string> {
+    public async handleAddLogpoint(args: { fileFullPath: string; workingDirectory?: string; line: number; logMessage: string; condition?: string }): Promise<string> {
         const { fileFullPath, line, logMessage, condition } = args;
 
         try {
@@ -529,15 +561,12 @@ export class DebuggingHandler implements IDebuggingHandler {
 
             // Validate the line exists so we fail clearly instead of setting an
             // unbound logpoint past the end of the file.
-            const lineCount = await this.getFileLineCount(fileFullPath);
-            if (line > lineCount) {
-                throw new Error(`Line ${line} is out of range: ${fileFullPath} has ${lineCount} lines.`);
-            }
+            const lineCaveat = await this.checkLineInSource(fileFullPath, line);
 
             await this.executor.addBreakpoint(fileFullPath, line, condition, logMessage);
 
             const conditionInfo = condition ? ` (condition: ${condition})` : '';
-            return `Logpoint added at ${fileFullPath}:${line}${conditionInfo}${await this.sessionCaveat()}`;
+            return `Logpoint added at ${fileFullPath}:${line}${conditionInfo}${lineCaveat}${await this.sessionCaveat()}`;
         } catch (error) {
             throw new Error(`Error adding logpoint: ${error}`);
         }
@@ -546,14 +575,17 @@ export class DebuggingHandler implements IDebuggingHandler {
     /**
      * Remove a breakpoint from specified location
      */
-    public async handleRemoveBreakpoint(args: { fileFullPath: string; line: number }): Promise<string> {
+    public async handleRemoveBreakpoint(args: { fileFullPath: string; workingDirectory?: string; line: number }): Promise<string> {
         const { fileFullPath, line } = args;
         
         try {
-            // Check if breakpoint exists at this location
+            // Check if breakpoint exists at this location. Compare in the
+            // executor's own form: a virtual-document URI can be written with a
+            // literal space or `%20` and still name the same source.
+            const location = this.executor.normalizeSourceLocation?.(fileFullPath) ?? fileFullPath;
             const breakpoints = this.executor.getBreakpoints();
             const existingBreakpoint = breakpoints.find(bp =>
-                bp.fileFullPath === fileFullPath && bp.line === line);
+                bp.fileFullPath === location && bp.line === line);
             
             if (!existingBreakpoint) {
                 return `No breakpoint found at ${fileFullPath}:${line}`;
@@ -579,7 +611,7 @@ export class DebuggingHandler implements IDebuggingHandler {
 
             let breakpointList = 'Active Breakpoints:\n';
             breakpoints.forEach((bp, index) => {
-                const fileName = bp.fileFullPath.split(/[/\\]/).pop();
+                const fileName = sourceFileName(bp.fileFullPath);
                 const conditionInfo = bp.condition ? ` (condition: ${bp.condition})` : '';
                 const kind = bp.logMessage ? 'Logpoint' : 'Breakpoint';
                 const logInfo = bp.logMessage ? ` (log: ${bp.logMessage})` : '';
@@ -1086,6 +1118,9 @@ export class DebuggingHandler implements IDebuggingHandler {
     }
 
     private async getFileLineCount(fileFullPath: string): Promise<number> {
+        if (this.executor.getFileLineCount) {
+            return await this.executor.getFileLineCount(fileFullPath);
+        }
         const content = await fs.promises.readFile(fileFullPath, 'utf8');
         return content.length === 0 ? 0 : content.split(/\r?\n/).length;
     }
