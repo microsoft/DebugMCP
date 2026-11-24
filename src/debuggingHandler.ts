@@ -7,6 +7,7 @@ import { IDebuggingExecutor } from './debuggingExecutor';
 import { logger } from './utils/logger';
 import { isSourceUri } from './utils/sourceUri';
 import { withTimeout } from './utils/withTimeout';
+import { IDebugOutputQuery } from './utils/debugOutputBuffer';
 import {
     isSensitiveExpression,
     isSensitiveName,
@@ -37,6 +38,7 @@ export interface IDebuggingHandler {
     handleListVariableNames(args?: { scope?: 'local' | 'global' | 'all' }): Promise<string>;
     handleEvaluateExpression(args: { expression: string }): Promise<string>;
     handleGetDebugStatus(args?: { waitForPauseSeconds?: number }): Promise<string>;
+    handleGetDebugOutput(args: IDebugOutputQuery): Promise<string>;
     dispose?(): Promise<void> | void;
 }
 
@@ -80,6 +82,13 @@ export class DebuggingHandler implements IDebuggingHandler {
 
     public async dispose(): Promise<void> {
         await this.executor.dispose?.();
+    }
+
+    public async handleGetDebugOutput(args: IDebugOutputQuery): Promise<string> {
+        if (!this.executor.getDebugOutput) {
+            throw new Error('This debugging host does not support output capture.');
+        }
+        return JSON.stringify(this.executor.getDebugOutput(args));
     }
 
     /**
@@ -332,6 +341,7 @@ export class DebuggingHandler implements IDebuggingHandler {
                     status: paused ? 'paused' : state.sessionActive ? 'running' : 'no-session',
                     paused,
                     sessionActive: state.sessionActive,
+                    sessionId: this.executor.getActiveSession()?.id,
                     configurationName: state.configurationName,
                     breakpoints: state.breakpoints,
                     requestedWaitSeconds: requestedSeconds,
@@ -385,13 +395,48 @@ export class DebuggingHandler implements IDebuggingHandler {
      * Restart the debugging session
      */
     public async handleRestart(): Promise<string> {
+        const observation = new AbortController();
+        let returnedUnconfirmed = false;
         try {
             if (!(await this.executor.hasActiveSession())) {
                 throw new Error('No active debug session to restart');
             }
 
-            await withTimeout(
-                this.executor.restart(),
+            const outcome = await withTimeout(
+                (async () => {
+                    const sessionId = this.executor.getActiveSession()?.id;
+                    const before = await this.executor.getCurrentDebugState(this.numNextLines);
+                    if (observation.signal.aborted) {
+                        throw new Error('Restart observation cancelled');
+                    }
+                    const acknowledgement = this.executor.restart().then(
+                        () => 'acknowledged',
+                        error => {
+                            if (returnedUnconfirmed) {
+                                logger.warn('Restart failed after returning an unconfirmed result:', error);
+                            }
+                            throw error;
+                        }
+                    );
+                    if (!sessionId) {
+                        return acknowledgement;
+                    }
+                    const freshStop = async () => {
+                        while (!observation.signal.aborted) {
+                            const state = await this.executor.getCurrentDebugState(this.numNextLines);
+                            if (!observation.signal.aborted && state.sessionActive && state.isPaused() &&
+                                this.executor.getActiveSession()?.id === sessionId &&
+                                state.stopSequence !== null && state.stopSequence !== before.stopSequence) {
+                                return 'observed';
+                            }
+                            if (!observation.signal.aborted) {
+                                await new Promise(resolve => setTimeout(resolve, 50));
+                            }
+                        }
+                        throw new Error('Restart observation cancelled');
+                    };
+                    return Promise.race([acknowledgement, freshStop()]);
+                })(),
                 this.timeoutInSeconds * 1000,
                 () => new Error(
                     `Restart timed out after ${this.timeoutInSeconds}s without completion acknowledgement. ` +
@@ -400,9 +445,19 @@ export class DebuggingHandler implements IDebuggingHandler {
                 )
             );
 
+            if (outcome === 'observed') {
+                returnedUnconfirmed = true;
+                const message = 'The target stopped after the restart request; completion is unconfirmed ' +
+                    'because the adapter has not acknowledged it. The request has not been cancelled. ' +
+                    'Check get_debug_status and the Debug Console before retrying.';
+                logger.warn(message);
+                return message;
+            }
             return 'Debug session restarted successfully';
         } catch (error) {
             throw new Error(`Error restarting debug session: ${error}`);
+        } finally {
+            observation.abort();
         }
     }
 

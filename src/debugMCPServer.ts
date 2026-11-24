@@ -251,7 +251,7 @@ export class DebugMCPServer {
 
         // Restart debugging tool
         server.registerTool('restart_debugging', {
-            description: 'Restart the debug session from the beginning with the same configuration.',
+            description: 'Restart the debug session from the beginning with the same configuration. A fresh stop without an adapter acknowledgement returns an explicit completion-unconfirmed result, not confirmed success.',
         }, async () => this.runTool('restart_debugging', () => debuggingHandler.handleRestart()));
 
         // Add breakpoint tool
@@ -265,6 +265,18 @@ export class DebugMCPServer {
             },
         }, async (args: { fileFullPath: string; workingDirectory?: string; line: number; condition?: string }) =>
             this.runTool('add_breakpoint', () => debuggingHandler.handleAddBreakpoint(args)));
+
+        // Read captured output
+        server.registerTool('get_debug_output', {
+            description: 'Read bounded, redacted DAP output for one debug session. Capture must be enabled by the user before output is emitted. Obtain sessionId from get_debug_status. Provide a prefix or category; both filters are ANDed. Reuse nextCursor with the same filters for incremental reads; truncated reports evicted history. No Debug Console scraping.',
+            inputSchema: {
+                sessionId: z.string().min(1).max(512),
+                prefix: z.string().min(1).max(256).optional(),
+                category: z.enum(['console', 'stdout', 'stderr', 'important']).optional(),
+                cursor: z.string().max(128).optional(),
+                limit: z.number().int().min(1).max(100).optional(),
+            },
+        }, async args => this.runTool('get_debug_output', () => debuggingHandler.handleGetDebugOutput(args)));
 
         // Add logpoint tool
         server.registerTool('add_logpoint', {

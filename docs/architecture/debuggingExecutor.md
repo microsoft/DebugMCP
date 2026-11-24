@@ -123,6 +123,30 @@ be ready while the target remains running.
 `waitForDebugSessionReady()` accepts cancellation so a failed startup does not
 leave its readiness timeout and event subscriptions behind.
 
+### Opt-in output capture
+
+Both hosts feed DAP `output` events into `src/utils/debugOutputBuffer.ts`.
+The VS Code extension requires the machine-scoped user setting
+`debugmcp.captureDebugOutput`; the standalone CLI requires `serve --capture-output`.
+Both default to off. This is independent of execution-state tracking and never
+scrapes the Debug Console or requests variable values.
+
+`get_debug_status` exposes the active debug session ID. `get_debug_output` requires
+that ID and an explicit prefix or category filter; when both are supplied they
+are ANDed. Use the returned cursor with unchanged filters for incremental reads.
+Cursors are tied to a particular session incarnation and cannot cross sessions.
+Reads return at most 100 events and flag evicted history with `truncated`.
+
+Capture retains at most eight sessions, 1,000 events and 256 KiB of text per
+session. Individual events over 8 KiB are omitted with an explicit marker rather
+than partially retained. Bounded history survives termination until eviction or
+host disposal; changing the VS Code capture setting clears all history.
+Only console/stdout/stderr/important text is captured, not telemetry or arbitrary
+DAP event fields. Credential-shaped output and sensitive assignments are redacted
+before retention using the shared redaction helpers. Redaction is heuristic and
+event-local, not a guarantee against disclosure; enable capture only for trusted
+debug sessions. No output is persisted or logged.
+
 ### State Retrieval
 
 `getCurrentDebugState()` queries multiple VS Code APIs:
@@ -132,6 +156,11 @@ leave its readiness timeout and event subscriptions behind.
 - DAP `stackTrace` request - Frame name, call stack, and source location
 - Source document lookup - Optional line contents and lookahead
 
+Frame ID, name, and source location describe the selected evaluation frame, not
+necessarily the physical stop at the top of the stack. The call stack retains
+adapter order. If the selected frame is absent from the bounded stack response,
+its name and source remain unavailable rather than borrowing top-frame metadata.
+
 Frame/thread context is populated before source lookup. A missing or unreadable
 source does not discard that context or mean that execution is running. Paused
 status is also independent of frames: an observed stop with an empty stack still
@@ -140,7 +169,14 @@ Unobserved sessions retain the frame-based fallback; a selected thread alone doe
 not establish a pause.
 
 `src/utils/debugSessionTracker.ts` is a read-only observer of standard DAP
-`stopped`, `continued`, `exited`, and `terminated` events. It tracks sessions and
+`stopped`, `continued`, `exited`, and `terminated` events and correlated successful
+resume responses. Adapters need not emit `continued` for client-requested
+execution. The tracker records outbound resume requests and clears paused state
+only on their successful matching responses, respecting thread-specific resumes.
+Failed or unrelated responses do not resume execution. Stops newer than the
+request remain observable even if they arrive before its response. Pending
+request correlation is bounded and is discarded with the session.
+It tracks sessions and
 thread-specific versus all-thread transitions separately. A selected thread uses
 its observed state; without a selected thread, any known stop establishes paused
 status. Activation creates one tracker and owns its disposal; test-created
