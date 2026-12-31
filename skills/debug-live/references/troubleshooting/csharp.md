@@ -1,7 +1,16 @@
 # C# Debugging Tips
 
 ## Overview
-DebugMCP provides enhanced support for debugging C# applications using the C# Dev Kit. This guide covers configuration options and best practices for C# debugging.
+In VS Code, DebugMCP uses C# Dev Kit for C# applications. The VS Code setup and
+Testing API guidance below does not apply to the standalone CLI.
+
+## Standalone CLI
+
+Register a .NET DAP adapter (for example, `netcoredbg` in stdio mode) and
+configure its launch properties for the built target. To debug a test, configure
+the adapter to launch the test runner with the desired filter. Pass the adapter's
+registered name as `configurationName` if multiple adapters match, and omit
+`testName`. The standalone host does not read `launch.json` or discover tests.
 
 ## Supported C# Project Types
 

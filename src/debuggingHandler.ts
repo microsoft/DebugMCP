@@ -3,6 +3,7 @@
 import * as fs from 'node:fs';
 import { DebugConfigurationManager, IDebugConfigurationManager } from './utils/debugConfigurationManager';
 import { DebugState } from './debugState';
+import { DebugHostMode } from './debugTypes';
 import { IDebuggingExecutor } from './debuggingExecutor';
 import { logger } from './utils/logger';
 import { withTimeout } from './utils/withTimeout';
@@ -74,7 +75,8 @@ export class DebuggingHandler implements IDebuggingHandler {
     constructor(
         private readonly executor: IDebuggingExecutor,
         private readonly configManager: IDebugConfigurationManager,
-        timeoutInSeconds: number
+        timeoutInSeconds: number,
+        private readonly hostMode: DebugHostMode = 'vscode'
     ) {
         this.timeoutInSeconds = timeoutInSeconds;
     }
@@ -108,12 +110,19 @@ export class DebuggingHandler implements IDebuggingHandler {
         try {
             logger.info(`handleStartDebugging: file=${fileFullPath} test=${testName ?? '<none>'} config=${configurationName ?? '<auto>'}`);
 
+            if (testName && this.hostMode === 'standalone') {
+                throw new Error('testName is not supported by the standalone CLI. Omit testName and use a registered adapter configured to launch the test runner.');
+            }
+            if (testName && hasExplicitConfig) {
+                throw new Error('testName and configurationName cannot be used together. Omit configurationName to debug the selected test, or omit testName to launch the named configuration.');
+            }
+
             let readyPromise: ReturnType<IDebuggingExecutor['waitForDebugSessionReady']>;
             let started: boolean;
             let configDescription: string;
             let testRunComplete: Promise<void> | undefined;
 
-            if (testName && !hasExplicitConfig) {
+            if (testName) {
                 readyPromise = this.executor.waitForDebugSessionReady(
                     this.timeoutInSeconds * 1000, readinessAbort.signal);
                 // Route through VS Code's Testing API. This works for any language
@@ -163,12 +172,16 @@ export class DebuggingHandler implements IDebuggingHandler {
                     case 'terminated':
                         return `Debug session for ${fileFullPath} ran to completion without stopping (no breakpoint hit). Using ${configDescription}${testInfo}. Final state: ${currentState.toString()}`;
                     case 'no-session':
-                        throw new Error('No debug session started within the timeout period. Check launch.json, any preLaunchTask in tasks.json, and the task terminal or Debug Console for startup errors.');
+                        throw new Error(this.hostMode === 'standalone'
+                            ? 'No debug session started within the timeout period. Check the adapter launch settings and run debugmcp adapter validate <name>.'
+                            : 'No debug session started within the timeout period. Check launch.json, any preLaunchTask in tasks.json, and the task terminal or Debug Console for startup errors.');
                     case 'timeout':
                         return `Debug session is running but did not stop or terminate within the timeout for: ${fileFullPath} using ${configDescription}${testInfo}. Current state: ${currentState.toString()}`;
                 }
             } else {
-                throw new Error('Failed to start debug session: VS Code declined or cancelled startup without providing an error detail. Check launch.json, any preLaunchTask in tasks.json, and the task terminal or Debug Console.');
+                throw new Error(this.hostMode === 'standalone'
+                    ? 'Failed to start debug session. Check the registered adapter and its launch settings, or run debugmcp adapter validate <name>.'
+                    : 'Failed to start debug session: VS Code declined or cancelled startup without providing an error detail. Check launch.json, any preLaunchTask in tasks.json, and the task terminal or Debug Console.');
             }
         } catch (error) {
             throw new Error(`Error starting debug session: ${error}`);

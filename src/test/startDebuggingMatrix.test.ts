@@ -125,6 +125,32 @@ const LANGUAGES: LangCase[] = [
 
 suite('handleStartDebugging regression matrix', () => {
 
+    test('rejects unsupported test selection before starting any debug work', async () => {
+        const { executor, configManager } = makeMocks({});
+        executor.waitForDebugSessionReady = async () => assert.fail('must not start readiness');
+        executor.debugTestAtCursor = async () => assert.fail('must not dispatch a test');
+        configManager.getDebugConfig = async () => assert.fail('must not resolve a launch configuration');
+        const args = { fileFullPath: '/repo/AppTests.cs', workingDirectory: '/repo', testName: 'Example' };
+        const vscodeHandler = new DebuggingHandler(executor, configManager, 30);
+        const cliHandler = new DebuggingHandler(executor, configManager, 30, 'standalone');
+
+        await assert.rejects(vscodeHandler.handleStartDebugging({ ...args, configurationName: 'Run Tests' }),
+            /testName and configurationName cannot be used together/);
+        await assert.rejects(cliHandler.handleStartDebugging(args), /testName is not supported by the standalone CLI/);
+        await assert.rejects(cliHandler.handleStartDebugging({ ...args, configurationName: 'netcoredbg' }),
+            /testName is not supported by the standalone CLI/);
+    });
+
+    test('standalone startup failures recommend checking the registered adapter', async () => {
+        const { executor, configManager } = makeMocks({});
+        const handler = new DebuggingHandler(executor, configManager, 30, 'standalone');
+        const args = { fileFullPath: '/repo/AppTests.cs', workingDirectory: '/repo' };
+
+        await assert.rejects(handler.handleStartDebugging(args), /No debug session started.*debugmcp adapter validate/);
+        executor.startDebugging = async () => false;
+        await assert.rejects(handler.handleStartDebugging(args), /Failed to start debug session.*debugmcp adapter validate/);
+    });
+
     test('task failure reaches the caller and cancels the readiness listener', async () => {
         const { executor, configManager } = makeMocks({
             startResult: new Error("Pre-launch task 'Copy Item' failed with exit code 1. Check tasks.json.")

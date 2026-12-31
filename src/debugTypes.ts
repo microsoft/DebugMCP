@@ -1,5 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 
+export type DebugHostMode = 'vscode' | 'standalone';
+
 export interface DebugConfiguration {
 	name?: string;
 	type?: string;
