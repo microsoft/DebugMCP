@@ -32,6 +32,8 @@ class RecordingHandler implements IDebuggingHandler {
 	handleRemoveBreakpoint(args: any) { return this.record('removeBp', args); }
 	handleClearAllBreakpoints() { return this.record('clearBp', {}); }
 	handleListBreakpoints() { return this.record('listBp', {}); }
+	handleListThreads() { return this.record('threads', {}); }
+	handleGetThreadStack(args: unknown) { return this.record('threadStack', args); }
 	handleGetVariables(args: any) { return this.record('vars', args); }
 	handleListVariableNames(args?: any) { return this.record('varNames', args ?? {}); }
 	handleEvaluateExpression(args: any) { return this.record('eval', args); }
@@ -121,6 +123,27 @@ suite('Multi-window routing', () => {
 		const query = { sessionId: 'session', prefix: 'PROBE|', cursor: 'cursor', limit: 10 };
 		assert.strictEqual(await routing.handleGetDebugOutput(query), 'A:output');
 		assert.deepStrictEqual(handlerA.calls[1], { op: 'output', args: query });
+	});
+
+	test('routes thread inspection and its frame handle to the same window', async () => {
+		const repoA = path.join(dir, 'repoA');
+		const handlerA = new RecordingHandler('A');
+		const handlerB = new RecordingHandler('B');
+		await startWindow('a.json', [repoA], handlerA);
+		await startWindow('b.json', [path.join(dir, 'repoB')], handlerB);
+		const routing = new RoutingDebuggingHandler(new WorkspaceRegistry(process.pid, dir));
+		await routing.handleStartDebugging({ fileFullPath: path.join(repoA, 'm.py'), workingDirectory: repoA });
+		const stack = { threadId: 7, startFrame: 5, levels: 10 };
+		const evaluation = { expression: 'count', frameId: 'frame-handle' };
+		assert.equal(await routing.handleListThreads(), 'A:threads');
+		assert.equal(await routing.handleGetThreadStack(stack), 'A:threadStack');
+		assert.equal(await routing.handleEvaluateExpression(evaluation), 'A:eval');
+		assert.deepEqual(handlerA.calls.slice(1), [
+			{ op: 'threads', args: {} },
+			{ op: 'threadStack', args: stack },
+			{ op: 'eval', args: evaluation }
+		]);
+		assert.equal(handlerB.calls.length, 0);
 	});
 
 	test('add_breakpoint routes by fileFullPath before any start_debugging', async () => {

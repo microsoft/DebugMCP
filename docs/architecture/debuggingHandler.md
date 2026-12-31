@@ -90,6 +90,10 @@ Native/disassembly frames, unavailable local files, and empty stacks can all
 occur while stopped. Status waits and navigation use this same distinction;
 losing source information alone is not a resume.
 
+Thread inspection does not depend on a selected frame. Variable and expression
+handlers can resolve an explicit `frameId` for a single call, or use the active
+frame when it is omitted. Both paths share the same formatting and redaction.
+
 `handlePause()` is idempotent for an already-paused session: it returns the current
 state without issuing another pause or waiting for a location change. For a
 running session, it dispatches pause and waits for a stopped state or session

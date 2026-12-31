@@ -17,6 +17,8 @@ allowed-tools:
   - continue_execution
   - pause_execution
   - get_debug_status
+  - list_threads
+  - get_thread_stack
   - list_variable_names
   - get_variables_values
   - evaluate_expression
@@ -76,6 +78,11 @@ at runtime behavior:
    > whole scope. This is deliberate: a scope dump hands you unrelated process state such
    > as API keys, tokens and environment variables. Values that still look like credentials
    > are replaced with `<redacted: possible secret>`; don't try to work around it.
+   >
+   > To inspect a background thread while paused, call `list_threads`, then
+   > `get_thread_stack` with its thread ID. Pass a returned `frameId` to a variable
+   > or expression call. This does not change the active frame or stepping target.
+   > Fetch a fresh stack after execution changes.
 5. **Find the root cause** (see framework below). Don't stop at the first wrong thing
    you see — trace it back to *why*.
 6. **Clean up.** Call `clear_all_breakpoints` when you're done so you don't pollute the

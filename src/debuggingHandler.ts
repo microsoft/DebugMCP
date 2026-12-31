@@ -8,6 +8,7 @@ import { IDebuggingExecutor } from './debuggingExecutor';
 import { logger } from './utils/logger';
 import { withTimeout } from './utils/withTimeout';
 import { IDebugOutputQuery } from './utils/debugOutputBuffer';
+import { IThreadStackQuery } from './utils/threadInspection';
 import {
     isSensitiveExpression,
     isSensitiveName,
@@ -34,12 +35,19 @@ export interface IDebuggingHandler {
     handleRemoveBreakpoint(args: { fileFullPath: string; line: number }): Promise<string>;
     handleClearAllBreakpoints(): Promise<string>;
     handleListBreakpoints(): Promise<string>;
-    handleGetVariables(args: { variableNames: string[]; scope?: 'local' | 'global' | 'all' }): Promise<string>;
-    handleListVariableNames(args?: { scope?: 'local' | 'global' | 'all' }): Promise<string>;
-    handleEvaluateExpression(args: { expression: string }): Promise<string>;
+    handleListThreads(): Promise<string>;
+    handleGetThreadStack(args: IThreadStackQuery): Promise<string>;
+    handleGetVariables(args: IFrameInspectionArgs & { variableNames: string[] }): Promise<string>;
+    handleListVariableNames(args?: IFrameInspectionArgs): Promise<string>;
+    handleEvaluateExpression(args: { expression: string; frameId?: string }): Promise<string>;
     handleGetDebugStatus(args?: { waitForPauseSeconds?: number }): Promise<string>;
     handleGetDebugOutput(args: IDebugOutputQuery): Promise<string>;
     dispose?(): Promise<void> | void;
+}
+
+interface IFrameInspectionArgs {
+    scope?: 'local' | 'global' | 'all';
+    frameId?: string;
 }
 
 /**
@@ -748,17 +756,36 @@ export class DebuggingHandler implements IDebuggingHandler {
             (variable?.name === '#class' || variable?.name === '%ancestors');
     }
 
+    public async handleListThreads(): Promise<string> {
+        return JSON.stringify(await this.executor.listThreads());
+    }
+
+    public async handleGetThreadStack(args: IThreadStackQuery): Promise<string> {
+        return JSON.stringify(await this.executor.getThreadStack(args));
+    }
+
+    private requireReadableInspectionScope(scopes: { error?: unknown }[] | undefined): void {
+        if (scopes?.length && scopes.every(scope => scope.error)) {
+            throw new Error(`The adapter could not read variables in the requested frame: ${scopes[0].error}`);
+        }
+    }
+
     /**
      * List the variable names (and types) visible at the current execution
      * point, deliberately without any values, so an agent can discover what
      * exists and then request only the ones it needs.
      */
-    public async handleListVariableNames(args: { scope?: 'local' | 'global' | 'all' } = {}): Promise<string> {
+    public async handleListVariableNames(args: IFrameInspectionArgs = {}): Promise<string> {
         const { scope = 'all' } = args;
 
         try {
-            const frameId = await this.requireActiveFrameId();
-            const variablesData = await this.executor.getVariables(frameId, scope);
+            const frame = args.frameId === undefined ? undefined : this.executor.resolveInspectionFrame(args.frameId);
+            const frameId = frame?.frameId ?? await this.requireActiveFrameId();
+            const variablesData = await this.executor.getVariables(frameId, scope, frame?.assertCurrent);
+            if (frame) {
+                frame.assertCurrent();
+                this.requireReadableInspectionScope(variablesData.scopes);
+            }
 
             if (!variablesData.scopes || variablesData.scopes.length === 0) {
                 return 'No variable scopes available at current execution point.';
@@ -784,7 +811,10 @@ export class DebuggingHandler implements IDebuggingHandler {
                 info += '\n';
             }
 
-            info += "Use get_variables_values with the names you need, e.g. { \"variableNames\": [\"user\"] }.\n";
+            info += `Use get_variables_values with the names you need, e.g. ${JSON.stringify({
+                variableNames: ['user'],
+                frameId: args.frameId
+            })}.\n`;
             return info;
         } catch (error) {
             throw new Error(`Error listing variable names: ${error}`);
@@ -794,13 +824,18 @@ export class DebuggingHandler implements IDebuggingHandler {
     /**
      * Get the values of specifically named variables in the current debug context.
      */
-    public async handleGetVariables(args: { variableNames: string[]; scope?: 'local' | 'global' | 'all' }): Promise<string> {
+    public async handleGetVariables(args: IFrameInspectionArgs & { variableNames: string[] }): Promise<string> {
         const { scope = 'all' } = args;
         const requestedNames = this.normalizeRequestedNames(args?.variableNames);
 
         try {
-            const frameId = await this.requireActiveFrameId();
-            const variablesData = await this.executor.getVariables(frameId, scope);
+            const frame = args.frameId === undefined ? undefined : this.executor.resolveInspectionFrame(args.frameId);
+            const frameId = frame?.frameId ?? await this.requireActiveFrameId();
+            const variablesData = await this.executor.getVariables(frameId, scope, frame?.assertCurrent);
+            if (frame) {
+                frame.assertCurrent();
+                this.requireReadableInspectionScope(variablesData.scopes);
+            }
             
             if (!variablesData.scopes || variablesData.scopes.length === 0) {
                 return 'No variable scopes available at current execution point.';
@@ -839,8 +874,10 @@ export class DebuggingHandler implements IDebuggingHandler {
                         0,
                         new Set<number>(),
                         true,
-                        expansionBudget
+                        expansionBudget,
+                        frame?.assertCurrent
                     );
+                    frame?.assertCurrent();
                     variablesInfo += `${formatted.text}\n`;
                     redactedAny = redactedAny || formatted.redacted;
                 }
@@ -870,20 +907,14 @@ export class DebuggingHandler implements IDebuggingHandler {
     /**
      * Evaluate an expression in current debug context
      */
-    public async handleEvaluateExpression(args: { expression: string }): Promise<string> {
+    public async handleEvaluateExpression(args: { expression: string; frameId?: string }): Promise<string> {
         const { expression } = args;
         
         try {
-            if (!(await this.executor.hasActiveSession())) {
-                throw new Error('Debug session is not ready. Start debugging first and ensure execution is paused.');
-            }
-
-            const frameId = this.executor.getActiveFrameId?.();
-            if (frameId === undefined) {
-                throw new Error('No active stack frame. Make sure execution is paused at a breakpoint.');
-            }
-
+            const frame = args.frameId === undefined ? undefined : this.executor.resolveInspectionFrame(args.frameId);
+            const frameId = frame?.frameId ?? await this.requireActiveFrameId();
             const response = await this.executor.evaluateExpression(expression, frameId);
+            frame?.assertCurrent();
 
             if (response && response.result !== undefined) {
                 let resultText = `Expression: ${expression}\n`;
@@ -908,8 +939,10 @@ export class DebuggingHandler implements IDebuggingHandler {
                         1,
                         new Set<number>(),
                         { remaining: this.maxExpandedFields },
-                        response
+                        response,
+                        frame?.assertCurrent
                     );
+                    frame?.assertCurrent();
                     if (children.text) {
                         resultText += `\n${children.text}`;
                     }
@@ -950,7 +983,8 @@ export class DebuggingHandler implements IDebuggingHandler {
         depth: number,
         visitedReferences: Set<number>,
         includeValue: boolean,
-        expansionBudget: { remaining: number }
+        expansionBudget: { remaining: number },
+        assertCurrent?: () => void
     ): Promise<{ text: string; redacted: boolean }> {
         const name = DebuggingHandler.canonicalVariableName(variable);
         let text = `${indent}${name}`;
@@ -983,7 +1017,8 @@ export class DebuggingHandler implements IDebuggingHandler {
                 depth + 1,
                 visitedReferences,
                 expansionBudget,
-                variable
+                variable,
+                assertCurrent
             );
             if (children.text) {
                 text += `\n${children.text}`;
@@ -1000,7 +1035,8 @@ export class DebuggingHandler implements IDebuggingHandler {
         depth: number,
         visitedReferences: Set<number>,
         expansionBudget: { remaining: number },
-        parent: any = {}
+        parent: any,
+        assertCurrent?: () => void
     ): Promise<{ text: string; redacted: boolean }> {
         if (depth > this.maxVariableExpansionDepth) {
             return { text: `${indent}<maximum expansion depth reached>`, redacted: false };
@@ -1011,9 +1047,12 @@ export class DebuggingHandler implements IDebuggingHandler {
 
         const nextVisited = new Set(visitedReferences);
         nextVisited.add(variablesReference);
+        assertCurrent?.();
         const children = (await this.executor.getVariableChildren(variablesReference, {
-            indexedVariables: parent.indexedVariables
+            indexedVariables: parent.indexedVariables,
+            ...(assertCurrent && { assertCurrent })
         })).filter(child => !this.isAdapterMetadataVariable(child));
+        assertCurrent?.();
         const rendered: string[] = [];
         let redacted = false;
         let renderedChildren = 0;
@@ -1030,7 +1069,8 @@ export class DebuggingHandler implements IDebuggingHandler {
                 depth,
                 nextVisited,
                 false,
-                expansionBudget
+                expansionBudget,
+                assertCurrent
             );
             rendered.push(formatted.text);
             redacted = redacted || formatted.redacted;

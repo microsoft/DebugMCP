@@ -413,6 +413,32 @@ suite('VS Code observed execution snapshots (#157)', () => {
 		assert.equal(requests, 0);
 	});
 
+	test('inspects another paused thread without requiring or changing the UI frame', async () => {
+		send(adapter, 'stopped', { reason: 'pause', threadId: 1, allThreadsStopped: true });
+		session.customRequest = async (command, args) => {
+			if (command === 'threads') {
+				return { threads: [{ id: 1, name: 'main' }, { id: 5, name: 'worker' }] };
+			}
+			assert.equal(command, 'stackTrace');
+			assert.deepEqual(args, { threadId: 5, startFrame: 0, levels: 50 });
+			return { stackFrames: [{ id: 7, name: 'workerLoop' }] };
+		};
+		assert.equal((await executor.listThreads()).threads[1].name, 'worker');
+		const { frames: [worker] } = await executor.getThreadStack({ threadId: 5 });
+		item = { session, threadId: 1, frameId: 3 };
+		assert.equal(executor.resolveInspectionFrame(worker.frameId).frameId, 7);
+		assert.equal(executor.getActiveFrameId(), 3);
+		send(adapter, 'continued', { threadId: 5, allThreadsContinued: false });
+		await assert.rejects(executor.getThreadStack({ threadId: 5 }), /Thread 5 is running/);
+		assert.throws(() => executor.resolveInspectionFrame(worker.frameId), /fresh frameId/);
+	});
+
+	test('thread stack retrieval fails if the session resumes before the adapter replies', async () => {
+		send(adapter, 'stopped', { reason: 'pause', threadId: 0 });
+		duringStack = () => send(adapter, 'continued', { threadId: 0 });
+		await assert.rejects(executor.getThreadStack({ threadId: 0 }), /execution or the active session changed/);
+	});
+
 	test('a selected thread is not paused until a stopped event is observed', async () => {
 		item = { session, threadId: 0 };
 		assert.equal((await executor.getCurrentDebugState()).isPaused(), false);

@@ -146,9 +146,14 @@ error wins:
 | `add/remove_breakpoint` | Breakpoint management |
 | `clear_all_breakpoints` | Remove all breakpoints |
 | `list_breakpoints` | List active breakpoints |
+| `list_threads` | List adapter-reported threads while paused |
+| `get_thread_stack` | Inspect a paused thread's stack and obtain per-call frame handles |
 | `get_variables_values` | Read the values of specifically named variables |
 | `list_variable_names` | List variable names/types in scope, without values |
 | `evaluate_expression` | Evaluate expressions |
+
+Thread inspection is available in both hosts. The VS Code router sends thread and
+frame requests to the same worker as other debugger operations.
 
 ## Configuration
 

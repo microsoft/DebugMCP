@@ -105,6 +105,10 @@ export class ControlServer {
 				return this.handler.handleClearAllBreakpoints();
 			case 'handleListBreakpoints':
 				return this.handler.handleListBreakpoints();
+			case 'handleListThreads':
+				return this.handler.handleListThreads();
+			case 'handleGetThreadStack':
+				return this.handler.handleGetThreadStack(args);
 			case 'handleGetVariables':
 				return this.handler.handleGetVariables(args);
 			case 'handleListVariableNames':

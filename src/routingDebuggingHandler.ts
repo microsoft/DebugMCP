@@ -5,6 +5,7 @@ import { IDebuggingHandler } from './debuggingHandler';
 import { WorkspaceRegistry, WindowRegistration } from './utils/workspaceRegistry';
 import { logger } from './utils/logger';
 import { IDebugOutputQuery } from './utils/debugOutputBuffer';
+import { IThreadStackQuery } from './utils/threadInspection';
 
 /**
  * Router-window handler (one instance per MCP session) that forwards every
@@ -261,15 +262,23 @@ export class RoutingDebuggingHandler implements IDebuggingHandler {
 		return this.forward('handleListBreakpoints', {});
 	}
 
-	public handleGetVariables(args: { variableNames: string[]; scope?: 'local' | 'global' | 'all' }): Promise<string> {
+	public handleListThreads(): Promise<string> {
+		return this.forward('handleListThreads', {});
+	}
+
+	public handleGetThreadStack(args: IThreadStackQuery): Promise<string> {
+		return this.forward('handleGetThreadStack', args);
+	}
+
+	public handleGetVariables(args: Parameters<IDebuggingHandler['handleGetVariables']>[0]): Promise<string> {
 		return this.forward('handleGetVariables', args);
 	}
 
-	public handleListVariableNames(args: { scope?: 'local' | 'global' | 'all' } = {}): Promise<string> {
+	public handleListVariableNames(args: Parameters<IDebuggingHandler['handleListVariableNames']>[0] = {}): Promise<string> {
 		return this.forward('handleListVariableNames', args);
 	}
 
-	public handleEvaluateExpression(args: { expression: string }): Promise<string> {
+	public handleEvaluateExpression(args: Parameters<IDebuggingHandler['handleEvaluateExpression']>[0]): Promise<string> {
 		return this.forward('handleEvaluateExpression', args);
 	}
 

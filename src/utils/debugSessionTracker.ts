@@ -160,6 +160,13 @@ export class DebugSessionTracker implements vscode.Disposable {
 			}
 			return;
 		}
+		if (message.event === 'thread' && isRecord(message.body) && message.body.reason === 'exited' &&
+			typeof message.body.threadId === 'number') {
+			state.threads.delete(message.body.threadId);
+			state.threadStopSequences.delete(message.body.threadId);
+			state.revision = ++this.revision;
+			return;
+		}
 		if (message.event !== 'stopped' && message.event !== 'continued') {
 			return;
 		}

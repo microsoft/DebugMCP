@@ -14,6 +14,7 @@ import {
 import { CliDebugConfiguration } from './cliConfigurationManager';
 import { DapClient } from './dapClient';
 import { DebugOutputBuffer, IDebugOutputQuery } from '../utils/debugOutputBuffer';
+import { IThreadStackQuery, ThreadInspection } from '../utils/threadInspection';
 
 type SessionState = 'none' | 'starting' | 'running' | 'stopped' | 'terminated';
 type ReadyState = 'stopped' | 'terminated' | 'timeout' | 'no-session' | 'attached';
@@ -31,6 +32,7 @@ export class CliDebuggingExecutor implements IDebuggingExecutor {
 	private stateRevision = 0;
 	private stopSequence = 0;
 	private readonly output: DebugOutputBuffer;
+	private readonly threadInspection = new ThreadInspection();
 
 	constructor(captureOutput = false) {
 		this.output = new DebugOutputBuffer(() => captureOutput);
@@ -286,12 +288,39 @@ export class CliDebuggingExecutor implements IDebuggingExecutor {
 		return result;
 	}
 
+	public async listThreads() {
+		return this.threadInspection.listThreads(this.requireInspectionContext());
+	}
+
+	public async getThreadStack(query: IThreadStackQuery) {
+		return this.threadInspection.getThreadStack(this.requireInspectionContext(), query);
+	}
+
+	public resolveInspectionFrame(frameId: string) {
+		this.requireInspectionContext();
+		return this.threadInspection.resolveFrame(frameId);
+	}
+
+	private requireInspectionContext() {
+		const client = this.requireClient();
+		if (this.state !== 'stopped') {
+			throw new Error('Debug target is running or has not reported a pause. Pause execution before inspecting threads.');
+		}
+		const revision = this.stateRevision;
+		return {
+			isCurrent: () => this.client === client && this.state === 'stopped' && this.stateRevision === revision,
+			request: (command: string, args?: Record<string, unknown>) => client.request(command, args)
+		};
+	}
+
 	public async getVariables(
 		frameId: number,
-		scope: 'local' | 'global' | 'all' = 'all'
+		scope: 'local' | 'global' | 'all' = 'all',
+		assertCurrent?: () => void
 	): Promise<any> {
 		const client = this.requireClient();
 		const response = await client.request('scopes', { frameId });
+		assertCurrent?.();
 		const scopes = (response?.scopes ?? []).filter((item: any) => {
 			if (scope === 'all') {
 				return true;
@@ -299,6 +328,7 @@ export class CliDebuggingExecutor implements IDebuggingExecutor {
 			return String(item.name).toLowerCase().includes(scope);
 		});
 		for (const item of scopes) {
+			assertCurrent?.();
 			try {
 				const variables = await client.request('variables', {
 					variablesReference: item.variablesReference
@@ -324,6 +354,7 @@ export class CliDebuggingExecutor implements IDebuggingExecutor {
 				start: 0,
 				count: options.indexedVariables
 			});
+			options.assertCurrent?.();
 			const named = await client.request('variables', {
 				variablesReference,
 				filter: 'named'
@@ -417,6 +448,9 @@ export class CliDebuggingExecutor implements IDebuggingExecutor {
 		client.on('thread', body => {
 			if (body.reason === 'started' && typeof body.threadId === 'number' && this.threadId === undefined) {
 				this.threadId = body.threadId;
+			}
+			if (body.reason === 'exited') {
+				this.stateRevision++;
 			}
 		});
 	}

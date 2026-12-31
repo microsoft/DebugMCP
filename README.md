@@ -89,9 +89,17 @@ DebugMCP is an MCP server that gives AI coding agents full control over the VS C
 | **remove_breakpoint** | Remove a breakpoint from a specific line | `fileFullPath` (required)<br>`line` (required) |
 | **clear_all_breakpoints** | Remove all breakpoints at once | None |
 | **list_breakpoints** | List all active breakpoints | None |
-| **list_variable_names** | List names and types of variables in scope, without reading any values | `scope` (optional: 'local', 'global', 'all') |
-| **get_variables_values** | Get the values of specifically named variables at the current execution point | `variableNames` (required, e.g. `["user","response"]`)<br>`scope` (optional: 'local', 'global', 'all') |
-| **evaluate_expression** | Evaluate an expression in debug context; expandable children are listed by name and type without their values | `expression` (required) |
+| **list_threads** | List available thread IDs and names while the target is paused | None |
+| **get_thread_stack** | Read a paused thread's stack frames without changing the active frame | `threadId` (required)<br>`startFrame` (optional, zero-based; default 0)<br>`levels` (optional, 1-100; default 50) |
+| **list_variable_names** | List names and types of variables in scope, without returning values | `scope` (optional: 'local', 'global', 'all')<br>`frameId` (optional) |
+| **get_variables_values** | Get the values of specifically named variables | `variableNames` (required, e.g. `["user","response"]`)<br>`scope` (optional: 'local', 'global', 'all')<br>`frameId` (optional) |
+| **evaluate_expression** | Evaluate an expression in debug context; expandable children are listed by name and type without their values | `expression` (required)<br>`frameId` (optional) |
+
+In either host, use `list_threads` after pausing, then pass a thread's `id` to
+`get_thread_stack`. Pass a returned `frameId` to inspect that frame for one call;
+omit it to use the active frame. Stepping and debugger selection are unaffected.
+Fetch a fresh stack after execution changes. Available stacks, source locations,
+and frame-specific inspection depend on the adapter.
 
 > **Note:** The MCP server exposes **tools** for debugger actions, while the procedural
 > workflow guidance (when to debug, how to structure a root-cause investigation,
