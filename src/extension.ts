@@ -65,13 +65,6 @@ export async function activate(context: vscode.ExtensionContext) {
     // Initialize Agent Configuration Manager
     agentConfigManager = new AgentConfigurationManager(context, timeoutInSeconds, serverPort);
 
-    // Migrate existing SSE configurations to streamableHttp (for backward compatibility)
-    try {
-        await agentConfigManager.migrateExistingConfigurations();
-    } catch (error) {
-        logger.error('Error migrating existing configurations', error);
-    }
-
     // Initialize MCP Server
     try {
         logger.info('Starting MCP server initialization...');
@@ -143,6 +136,13 @@ export async function activate(context: vscode.ExtensionContext) {
     } catch (error) {
         logger.error('Failed to initialize MCP server', error);
         vscode.window.showErrorMessage(`Failed to initialize MCP server: ${error}`);
+    }
+
+    // Let existing clients connect before touching potentially slow agent and skill directories.
+    try {
+        await agentConfigManager.migrateExistingConfigurations();
+    } catch (error) {
+        logger.error('Error migrating existing configurations', error);
     }
 
     // Register commands
