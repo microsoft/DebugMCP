@@ -320,13 +320,30 @@ export class DebugMCPServer {
             description: 'View all currently set breakpoints across all files.',
         }, async () => this.runTool('list_breakpoints', () => debuggingHandler.handleListBreakpoints()));
 
+        const inspectionFrameId = z.string().uuid().optional()
+            .describe('Frame ID returned by get_thread_stack for the current pause. Omit to use the active frame. Does not change debugger selection.');
+
+        server.registerTool('list_threads', {
+            description: 'List thread IDs and names reported by the debug adapter while execution is paused. Use get_thread_stack to inspect a thread without selecting it.',
+        }, async () => this.runTool('list_threads', () => debuggingHandler.handleListThreads()));
+
+        server.registerTool('get_thread_stack', {
+            description: 'Get a page of stack frames for a paused thread, using its ID from list_threads. Pass a returned frameId to list_variable_names, get_variables_values or evaluate_expression before execution changes. Does not select a thread or frame.',
+            inputSchema: {
+                threadId: z.number().int().describe('Thread ID returned by list_threads'),
+                startFrame: z.number().int().nonnegative().optional().describe('Zero-based offset, defaults to 0'),
+                levels: z.number().int().min(1).max(100).optional().describe('Number of frames, defaults to 50'),
+            },
+        }, async args => this.runTool('get_thread_stack', () => debuggingHandler.handleGetThreadStack(args)));
+
         // List variable names tool (discovery without reading any values)
         server.registerTool('list_variable_names', {
             description: 'List the names and types of variables visible at the current execution point, without reading their values. Use this to discover what exists, then request the variables you actually need with get_variables_values.',
             inputSchema: {
                 scope: z.enum(['local', 'global', 'all']).optional().describe("Variable scope: 'local', 'global', or 'all'"),
+                frameId: inspectionFrameId,
             },
-        }, async (args: { scope?: 'local' | 'global' | 'all' }) =>
+        }, async args =>
             this.runTool('list_variable_names', () => debuggingHandler.handleListVariableNames(args)));
 
         // Get variables tool
@@ -336,8 +353,9 @@ export class DebugMCPServer {
                 variableNames: z.array(z.string()).min(1).max(50)
                     .describe('Names of the variables to read, e.g. ["user", "response"]. Required - wildcards are not supported.'),
                 scope: z.enum(['local', 'global', 'all']).optional().describe("Variable scope: 'local', 'global', or 'all'"),
+                frameId: inspectionFrameId,
             },
-        }, async (args: { variableNames: string[]; scope?: 'local' | 'global' | 'all' }) =>
+        }, async args =>
             this.runTool('get_variables_values', () => debuggingHandler.handleGetVariables(args)));
 
         // Evaluate expression tool
@@ -345,8 +363,9 @@ export class DebugMCPServer {
             description: 'Powerful runtime expression evaluator: Test hypotheses, check computed values, call methods, or inspect object properties in the live debug context. Evaluate any valid expression in the target language.',
             inputSchema: {
                 expression: z.string().describe('Expression to evaluate in the current programming language context'),
+                frameId: inspectionFrameId,
             },
-        }, async (args: { expression: string }) =>
+        }, async args =>
             this.runTool('evaluate_expression', () => debuggingHandler.handleEvaluateExpression(args)));
 
         // Debug status tool (read-only; the safe way to ask "is it paused yet?")

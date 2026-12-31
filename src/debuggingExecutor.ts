@@ -8,6 +8,7 @@ import { withTimeout } from './utils/withTimeout';
 import { getDebugStartupContext, startDebuggingWithDiagnostics } from './utils/debugStartup';
 import { DebugSessionTracker } from './utils/debugSessionTracker';
 import { DebugOutputBuffer, IDebugOutputQuery } from './utils/debugOutputBuffer';
+import { IThreadStackQuery, ThreadInspection } from './utils/threadInspection';
 
 /**
  * Outcome of dispatching `testing.debugAtCursor`.
@@ -29,6 +30,7 @@ export interface TestDebugDispatch {
  */
 export interface VariableChildrenOptions {
     indexedVariables?: number;
+    assertCurrent?: () => void;
 }
 
 export interface IDebuggingExecutor {
@@ -44,7 +46,10 @@ export interface IDebuggingExecutor {
     addBreakpoint(fileFullPath: string, line: number, condition?: string, logMessage?: string): Promise<void>;
     removeBreakpoint(fileFullPath: string, line: number): Promise<void>;
     getCurrentDebugState(numNextLines: number): Promise<DebugState>;
-    getVariables(frameId: number, scope?: 'local' | 'global' | 'all'): Promise<any>;
+    listThreads(): ReturnType<ThreadInspection['listThreads']>;
+    getThreadStack(query: IThreadStackQuery): ReturnType<ThreadInspection['getThreadStack']>;
+    resolveInspectionFrame(frameId: string): ReturnType<ThreadInspection['resolveFrame']>;
+    getVariables(frameId: number, scope?: 'local' | 'global' | 'all', assertCurrent?: () => void): Promise<any>;
     getVariableChildren(variablesReference: number, options?: VariableChildrenOptions): Promise<any[]>;
     evaluateExpression(expression: string, frameId: number): Promise<any>;
     getBreakpoints(): readonly DebugBreakpoint[];
@@ -65,6 +70,7 @@ export class DebuggingExecutor implements IDebuggingExecutor {
     // Cap each DAP request so an unresponsive adapter can't hang the caller.
     // Kept small relative to the router/tool backstops so it fails fast.
     private static readonly DAP_REQUEST_TIMEOUT_MS = 30_000;
+    private readonly threadInspection = new ThreadInspection();
 
     constructor(private readonly sessionTracker?: DebugSessionTracker) {}
 
@@ -563,10 +569,46 @@ export class DebuggingExecutor implements IDebuggingExecutor {
         }
     }
 
+    public async listThreads() {
+        return this.threadInspection.listThreads(this.requireInspectionContext());
+    }
+
+    public async getThreadStack(query: IThreadStackQuery) {
+        return this.threadInspection.getThreadStack(this.requireInspectionContext(query.threadId), query);
+    }
+
+    public resolveInspectionFrame(frameId: string) {
+        this.requireInspectionContext();
+        return this.threadInspection.resolveFrame(frameId);
+    }
+
+    private requireInspectionContext(threadId?: number) {
+        const session = vscode.debug.activeDebugSession;
+        if (!session || this.sessionTracker?.hasSessionEnded(session)) {
+            throw new Error('No active debug session.');
+        }
+        const paused = this.sessionTracker?.getPausedState(session.id);
+        const selected = vscode.debug.activeStackItem;
+        if (!(paused ?? (selected?.session.id === session.id && 'frameId' in selected))) {
+            throw new Error('Debug target is running or has not reported a pause. Pause execution before inspecting threads.');
+        }
+        if (threadId !== undefined && this.sessionTracker?.getPausedState(session.id, threadId) === false) {
+            throw new Error(`Thread ${threadId} is running or unavailable. Use list_threads and inspect a paused thread.`);
+        }
+        const revision = this.sessionTracker?.getRevision(session.id);
+        return {
+            isCurrent: () => vscode.debug.activeDebugSession === session &&
+                !this.sessionTracker?.hasSessionEnded(session) &&
+                this.sessionTracker?.getRevision(session.id) === revision &&
+                (paused !== undefined || vscode.debug.activeStackItem === selected),
+            request: (command: string, args?: Record<string, unknown>) => this.dapRequest(session, command, args)
+        };
+    }
+
     /**
      * Get variables from the current debug context
      */
-    public async getVariables(frameId: number, scope?: 'local' | 'global' | 'all'): Promise<any> {
+    public async getVariables(frameId: number, scope?: 'local' | 'global' | 'all', assertCurrent?: () => void): Promise<any> {
         try {
             const activeSession = vscode.debug.activeDebugSession;
             if (!activeSession) {
@@ -574,6 +616,7 @@ export class DebuggingExecutor implements IDebuggingExecutor {
             }
 
             const response = await this.dapRequest(activeSession, 'scopes', { frameId });
+            assertCurrent?.();
             
             if (!response || !response.scopes || response.scopes.length === 0) {
                 return { scopes: [] };
@@ -589,6 +632,7 @@ export class DebuggingExecutor implements IDebuggingExecutor {
 
             // Get variables for each scope
             for (const scopeItem of filteredScopes) {
+                assertCurrent?.();
                 try {
                     const variablesResponse = await this.dapRequest(activeSession, 'variables', {
                         variablesReference: scopeItem.variablesReference
@@ -633,6 +677,7 @@ export class DebuggingExecutor implements IDebuggingExecutor {
                     start: 0,
                     count: indexedVariables
                 });
+                options.assertCurrent?.();
                 // The named count is optional. Always request this group so
                 // containers with custom properties retain those children too.
                 const named = await this.dapRequest(activeSession, 'variables', {

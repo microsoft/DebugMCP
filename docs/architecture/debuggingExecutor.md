@@ -196,6 +196,11 @@ observed stopped/running state is retained even when frame information is
 discarded. The CLI likewise reports its DAP-backed execution state independently
 of its stack and rejects frame data spanning execution transitions.
 
+Explicit thread inspection uses DAP `threads` and `stackTrace` without changing
+the selection or requiring local source. The shared `src/utils/threadInspection.ts`
+helper maps returned frames to opaque handles tied to the paused execution
+snapshot so a reused adapter frame ID cannot silently retarget an old request.
+
 ## Key Code Locations
 
 - Class definition: `src/debuggingExecutor.ts`
