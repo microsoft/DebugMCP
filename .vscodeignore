@@ -5,6 +5,8 @@ src/**
 scripts/**
 out/**
 node_modules/**
+npm/cli/dist/**
+npm/cli/LICENSE.txt
 docs/**
 debugmcp-ad/**
 .pytest_cache/**
