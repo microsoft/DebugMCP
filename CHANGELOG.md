@@ -6,11 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [2.4.5] - 2026-12-31
+
 ### Fixed
+- Start the extension's MCP endpoint before migrating agent configuration so existing clients can connect during startup (#207).
+- Distinguish VS Code test debugging from standalone adapter launches in MCP guidance and startup validation (#205).
 - Standalone CLI breakpoint tools remain usable between debug sessions. Adding, removing, and clearing breakpoints after termination, stopping, disposal, or failed startup no longer try to synchronize with an inactive adapter; saved changes are applied on the next launch (#161).
 
 ### Added
+- **Thread and stack inspection** - List paused-session threads, inspect a thread's stack, and use a returned `frameId` for a variable or expression call without changing the debugger selection (#204).
 - **Claude Code auto-registration** - Claude Code is now offered in the agent selection popup and configured via `~/.claude.json`'s user-scope `mcpServers` field. Claude Desktop connects via its Custom Connector UI instead of a static config file; the README's manual configuration section covers both.
+
+### Documentation
+- Added a Windows MSVC `cppvsdbg` launch example and PDB guidance to the bundled `debug-live` skill (#199).
 
 ## [2.4.4] - 2026-10-25
 
