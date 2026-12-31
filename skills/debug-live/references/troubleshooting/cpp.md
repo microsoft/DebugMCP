@@ -4,19 +4,42 @@
 
 ## Prerequisites:
 - Use C/C++ extension for VS Code (by Microsoft)
-- Ensure GDB or LLDB debugger is installed
-- Compile with debug symbols (`-g` flag)
+- For native Windows MSVC builds, use the Visual Studio Windows Debugger (`cppvsdbg`) and build with PDB symbols.
+- For GDB or LLDB, use `cppdbg`, install the corresponding debugger, and build with `-g`.
 - Set breakpoints in `.c`, `.cpp`, `.cc`, `.h`, `.hpp` files
-- Use 'cppdbg' debug configuration type
 
 ## C/C++-Specific Best Practices:
-- **Compilation:** Always compile with `-g` flag and disable optimizations (`-O0`) for debugging
+- **Compilation:** Build with debug symbols and disable optimizations for easier stepping: `/Zi` and `/Od` with MSVC plus linker `/DEBUG`, or `-g -O0` with GCC or Clang using GDB or LLDB.
 - **Memory Issues:** Watch for buffer overflows, memory leaks, and dangling pointers
 - **Pointers:** Carefully inspect pointer values and dereferenced contents
 - **Stack Frames:** Use call stack to trace function calls and local variables
 - **Core Dumps:** Enable core dumps for post-mortem debugging of crashes
 
 ## Common C++ Debug Configurations:
+
+### Visual Studio Windows Debugger (MSVC):
+Add this entry to `configurations` in `.vscode/launch.json`. Replace `program`
+with the path to the built `.exe`, and build it with matching PDB symbols
+before launching.
+
+```json
+{
+    "name": "Debug with MSVC",
+    "type": "cppvsdbg",
+    "request": "launch",
+    "program": "${workspaceFolder}\\build\\Debug\\app.exe",
+    "cwd": "${workspaceFolder}"
+}
+```
+
+In the VS Code host, use `start_debugging` with `configurationName` set to
+`Debug with MSVC`, along with the source file path and workspace directory.
+The automatic C/C++ launch still defaults to `cppdbg`; do not add `MIMode` or
+`miDebuggerPath` to a `cppvsdbg` configuration. The standalone CLI does not
+read VS Code's `launch.json`.
+
+See the [VS Code C/C++ launch reference](https://code.visualstudio.com/docs/cpp/launch-json-reference)
+for Windows debugger options.
 
 ### GDB (Linux/Windows with MinGW):
 ```json
@@ -67,10 +90,10 @@
 
 ## Common Issues:
 - **"Unable to start debugging":** Ensure executable is compiled with debug symbols
-- **"No symbol table":** Recompile with `-g` flag
+- **Missing symbols:** With MSVC, rebuild with PDB symbols and make sure the PDB matches the executable. With GDB or LLDB, rebuild with `-g`.
 - **Breakpoints grayed out:** Source file doesn't match compiled binary - rebuild
 - **Segmentation fault:** Use backtrace to find the crashing line, check pointer operations
-- **Optimized away variables:** Compile with `-O0` to disable optimizations
+- **Optimized away variables:** Use `/Od` for MSVC or `-O0` for GCC/Clang to disable optimizations
 
 ## Cortex-Debug restart hangs
 
