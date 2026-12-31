@@ -20,6 +20,7 @@ Debugging is inherently asynchronous - when you step over a line, the debugger t
 ## Responsibility
 
 - Orchestrate debugging operations (start, stop, step, breakpoints)
+- Preserve language-extension virtual source URIs when opening documents and setting breakpoints
 - Detect when debugger state has meaningfully changed after commands
 - Format debug state into human/AI-readable responses
 - Recursively format explicitly requested structs and arrays
@@ -110,6 +111,24 @@ both hosts from an unresponsive restart; notably, Cortex-Debug v1.12.1 omits its
 successful DAP restart response. Actual command failures received before the
 result still propagate. A later rejection after an unconfirmed result is logged;
 the underlying request is not cancelled. Polling stops when the call returns.
+
+### Virtual source documents
+
+Breakpoint and logpoint locations may be native paths or VS Code virtual-document URIs.
+`src/utils/vscodeSourceUri.ts` keeps custom schemes intact instead of converting them into malformed
+`file:` URIs. This is required for language-extension sources such as Business Central `.dal`
+documents served through the `al-preview:` scheme.
+
+The handler stays host-neutral and does not parse URIs itself; it only uses the text helpers in
+`src/utils/sourceUri.ts`, which are also bundled into the standalone CLI. Before looking up a breakpoint
+to remove, it asks the executor for the canonical form of the requested location, so a URI
+written with a literal space matches the same URI written with `%20`. Breakpoint listings
+show the decoded file name.
+
+A breakpoint's line is validated against the source when it can be read. A virtual document
+that cannot be opened yet (Business Central serves `.dal` sources only once the session has
+stopped) still takes the breakpoint, with a note that the line was not checked; a missing file
+on disk remains an error.
 
 ### Root Cause Analysis
 

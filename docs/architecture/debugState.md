@@ -22,7 +22,7 @@ Debugging operations are asynchronous - the debugger takes time to execute and u
 | `sessionActive` | `boolean` | Whether a debug session exists, running or stopped |
 | `paused` | `boolean \| null` | Observed execution state, or `null` when unobserved |
 | `stopSequence` | `number \| null` | Internal executor-local stopped-event marker, independent of frames and source |
-| `fileFullPath` | `string \| null` | Full path to current file |
+| `fileFullPath` | `string \| null` | Full path to current file, or its URI for a virtual document |
 | `fileName` | `string \| null` | Just the filename |
 | `currentLine` | `number \| null` | 1-based line number |
 | `currentLineContent` | `string \| null` | Content of current line |
