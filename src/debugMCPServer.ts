@@ -4,6 +4,7 @@ import { z } from 'zod';
 import * as http from 'http';
 import { randomUUID } from 'node:crypto';
 import { IDebuggingHandler } from './debuggingHandler';
+import { DebugHostMode } from './debugTypes';
 import { logger } from './utils/logger';
 import { withTimeout } from './utils/withTimeout';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -116,7 +117,8 @@ export class DebugMCPServer {
         port: number,
         timeoutInSeconds: number,
         host: string | string[] = ['127.0.0.1', '::1'],
-        handlerFactory?: () => IDebuggingHandler
+        handlerFactory?: () => IDebuggingHandler,
+        private readonly hostMode: DebugHostMode = 'vscode'
     ) {
         if (handlerFactory) {
             this.handlerFactory = handlerFactory;
@@ -161,7 +163,11 @@ export class DebugMCPServer {
             // Surfaced to clients at `initialize`. Points agents at the
             // `debug-live` Agent Skill, which the extension installs into the
             // standard skills directories for harnesses that load skills.
-            instructions: 'These tools drive the debugger to investigate bugs, failing tests, ' +
+            instructions: (this.hostMode === 'standalone'
+                ? 'DebugMCP is running as a standalone CLI. Use a registered adapter and pass its name as configurationName when multiple adapters match. ' +
+                    'To debug tests, configure the adapter to launch the test runner; omit testName. '
+                : 'DebugMCP is running in VS Code. ') +
+                'These tools drive the debugger to investigate bugs, failing tests, ' +
                 'exceptions, crashes, hangs, wrong/null values, unexpected output, and other runtime problems. ' +
                 'To use these tools effectively, invoke the "debug-live" Agent Skill first; it provides the ' +
                 'investigation workflow using the debugger, including breakpoint strategy, step-and-inspect ' +
@@ -184,7 +190,9 @@ export class DebugMCPServer {
             this.toolBackstopMs,
             () => new Error(
                 `Tool "${toolName}" did not complete within ${Math.round(this.toolBackstopMs / 1000)}s and was aborted. ` +
-                'The debug adapter or target VS Code window may be unresponsive. Try stop_debugging and retry, or reload the window.'
+                (this.hostMode === 'standalone'
+                    ? 'The debug adapter may be unresponsive. Try stop_debugging and retry, or restart the standalone MCP server.'
+                    : 'The debug adapter or target VS Code window may be unresponsive. Try stop_debugging and retry, or reload the window.')
             )
         );
         return { content: [{ type: 'text' as const, text: result }] };
@@ -201,19 +209,22 @@ export class DebugMCPServer {
     private setupTools(server: McpServer, debuggingHandler: IDebuggingHandler) {
         // Start debugging tool
         server.registerTool('start_debugging', {
-            description: 'Start a debug session for a source file or for a single test method. ' +
+            description: (this.hostMode === 'standalone'
+                ? 'Start a debug session using a registered adapter. '
+                : 'Start a debug session for a source file or for a single test method. ') +
                 'Invoke the "debug-live" skill first.',
             inputSchema: {
                 fileFullPath: z.string().describe('Full path to the source code file to debug'),
                 workingDirectory: z.string().describe('Working directory for the debug session'),
                 testName: z.string().optional().describe(
-                    'Name of a specific test name to debug. ' +
-                    'Only provide this when debugging a single test method. ' +
-                    'Leave empty to debug the entire file or test class.'
+                    this.hostMode === 'standalone'
+                        ? 'Unsupported in standalone mode. Omit this field and configure the adapter to launch the test runner.'
+                        : 'Name of a single test method to debug through VS Code Testing. Do not combine with an explicit configurationName.'
                 ),
                 configurationName: z.string().optional().describe(
-                    'Optional debug configuration name. ' +
-                    'If omitted, DebugMCP uses its default generated configuration.'
+                    this.hostMode === 'standalone'
+                        ? 'Name of a registered adapter. Required when multiple adapters match the file extension; otherwise the sole match is used.'
+                        : 'Optional VS Code launch configuration name. If omitted, DebugMCP uses its default generated configuration.'
                 ),
             },
         }, async (args: { fileFullPath: string; workingDirectory: string; testName?: string; configurationName?: string }) =>

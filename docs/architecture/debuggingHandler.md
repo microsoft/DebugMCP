@@ -12,6 +12,8 @@ VS Code window. Capture-disabled and invalid-cursor errors remain explicit.
 Host-neutral orchestration layer that coordinates debugging operations between
 the MCP server and an injected executor. The executor may use VS Code's debug
 API or host a DAP adapter directly in the standalone CLI.
+Startup validates test selection before dispatch: only VS Code supports
+`testName`, and a named launch configuration cannot be combined with it.
 
 ## Motivation
 

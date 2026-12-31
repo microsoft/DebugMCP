@@ -97,7 +97,8 @@ tool does, not *when* or *how* to use it in a multi-step workflow.
 The server `instructions` (passed to the `McpServer` constructor and returned to the client
 at `initialize`) and the `start_debugging` tool description both point agents at the
 `debug-live` skill for the full step-through workflow, so the pointer is visible even before
-the skill activates.
+the skill activates. Instructions and startup tool descriptions distinguish
+VS Code launch/test selection from standalone adapter selection.
 
 ### Streamable HTTP Transport
 

@@ -53,11 +53,17 @@ at runtime behavior:
    relevant to the suspected issue.
 2. **Optionally add strategic breakpoints.** Decision points, error-handling branches,
    data boundaries (where input enters, where output is produced).
-3. **Start the session.** Call `start_debugging` with the source file path. For a single
-   test, pass `testName`; the server routes through VS Code's Testing API so test runners
-   like `dotnet test` / `pytest` / `jest` work correctly. The call returns when the
-   program either hits a breakpoint (`stopped`) or runs to completion without pausing
-   (`terminated`).
+3. **Start the session.** Call `start_debugging` with the source file path. Check
+   the server instructions or tool schema to identify the host:
+   - **VS Code:** For a single test, pass `testName` without an explicit
+     `configurationName` to use VS Code's Testing API.
+   - **Standalone CLI:** Use a registered adapter. If multiple adapters match the
+     file extension, pass the adapter name as `configurationName`. To debug tests,
+     configure the adapter to launch the test runner with any desired filter.
+     Omit `testName`; the CLI does not use VS Code Testing or read `launch.json`.
+
+   For a launch, the call can report that it hit a breakpoint (`stopped`) or ran
+   to completion without pausing (`terminated`).
 4. **Navigate and inspect.** Use `step_over`, `step_into`, `step_out`, `continue_execution`
    to move through code. Use `pause_execution` to interrupt a freely-running program
    (e.g. a busy loop or embedded target) when there is no breakpoint to stop at.
@@ -183,9 +189,8 @@ Before ending the debug session, confirm you can answer:
   breakpoint. Logpoints also avoid distorting timing-sensitive code.
 - **Don't overuse breakpoints.** A handful of well-placed pauses beats dozens of noisy
   ones. After each session, `clear_all_breakpoints` to start fresh.
-- **For test debugging,** pass `testName` to `start_debugging`. The server routes through
-  VS Code's Testing API so test runners (`dotnet test`, `pytest`, `jest`, etc.) are
-  driven correctly and the debugger attaches to the child test-host process.
+- **For test debugging in VS Code,** pass `testName` without a named configuration.
+  In standalone mode, configure the adapter to run the test command instead.
 
 ---
 
@@ -204,7 +209,7 @@ step_into
 clear_all_breakpoints
 ```
 
-### Debugging a single xUnit test in C#
+### Debugging a single xUnit test in C# (VS Code)
 ```text
 add_breakpoint  fileFullPath=C:\Repo\Calculator.Tests\CalculatorTests.cs  line=18
 start_debugging fileFullPath=C:\Repo\Calculator.Tests\CalculatorTests.cs  workingDirectory=C:\Repo  testName=Add_ReturnsSum

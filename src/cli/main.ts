@@ -233,9 +233,10 @@ async function runServer(args: string[]): Promise<void> {
 	const createHandler = () => new DebuggingHandler(
 		new CliDebuggingExecutor(flag(options, 'capture-output')),
 		new CliConfigurationManager(),
-		timeout
+		timeout,
+		'standalone'
 	);
-	const server = new DebugMCPServer(port, timeout, ['127.0.0.1', '::1'], createHandler);
+	const server = new DebugMCPServer(port, timeout, ['127.0.0.1', '::1'], createHandler, 'standalone');
 	await server.initialize();
 	if (flag(options, 'stdio')) {
 		await server.startStdio();
