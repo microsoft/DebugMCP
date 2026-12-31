@@ -4,6 +4,60 @@ All notable changes to DebugMCP will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- Standalone CLI breakpoint tools remain usable between debug sessions. Adding, removing, and clearing breakpoints after termination, stopping, disposal, or failed startup no longer try to synchronize with an inactive adapter; saved changes are applied on the next launch (#161).
+
+### Added
+- **Claude Code auto-registration** - Claude Code is now offered in the agent selection popup and configured via `~/.claude.json`'s user-scope `mcpServers` field. Claude Desktop connects via its Custom Connector UI instead of a static config file; the README's manual configuration section covers both.
+
+## [2.4.4] - 2026-10-25
+
+### Added
+- **Opt-in logpoint output retrieval** - `get_debug_output` reads captured debugger output by session in VS Code and the standalone CLI, with prefix/category filters and incremental cursors. Capture is disabled by default; see [Debug output capture](README.md#debug-output-capture) (#178).
+
+### Fixed
+- Debug status function names and source locations now match the selected evaluation frame instead of borrowing top-frame metadata (#179).
+- Successful Continue/Step responses update execution state even when adapters omit a `continued` event, without discarding newer stops (#177).
+- Extension activation refreshes `debug-live` in the extension host's home, including fresh Dev Containers and remote hosts without existing agent configuration or onboarding (#174).
+- When a fresh stop is observed but the adapter has not acknowledged the restart, `restart_debugging` returns an explicit **completion unconfirmed** result instead of waiting for the operation timeout. This does not claim that all restart commands succeeded; acknowledged success and reported failures retain their behavior (#172).
+
+## [2.4.2] - 2026-09-27
+
+### Fixed
+- Bound `restart_debugging` by the configured operation timeout, preserving restart failures and reporting unacknowledged completion instead of leaving the worker call pending. This safeguards against Cortex-Debug v1.12.1's missing successful restart response without mistaking stopped events for confirmed success (#160).
+
+## [2.4.1] - 2026-09-17
+
+### Fixed
+- Track stopped/continued debugger events so `get_debug_status` recognizes paused targets even when source or stack frames are unavailable. `pause_execution` now returns immediately for an already-paused session instead of waiting for another step or the operation timeout (#157).
+- Complete step operations on a fresh stopped event even when frame IDs and source locations are unchanged or the stack is empty, avoiding hangs until a manual step or timeout in VS Code and the standalone CLI (#157).
+
+## [2.3.5] - 2026-09-09
+
+### Fixed
+- Preserve Ruby scalar values and retrieve both indexed and named children, with Ruby metadata filtering scoped to Ruby LSP.
+- Use Shopify Ruby LSP for Ruby file launches, passing the command and file separately.
+- Startup failures now report the configured pre-launch task and exit code when available, preserve configuration and test-dispatch errors, and direct agents to launch/task diagnostics instead of assuming a missing language extension. Readiness waits are cancelled when startup fails.
+
+## [2.3.4] - 2026-09-03
+
+### Added
+- **`get_debug_status` tool** - reports whether the debuggee is paused, running, or inactive and can optionally wait for a breakpoint without changing execution state.
+
+### Changed
+- Debugger navigation now records clearer timing and location diagnostics, and hint-less operations can safely route to the sole registered VS Code window.
+- npm lockfiles no longer record registry-specific download URLs, improving portability across package registries.
+
+### Fixed
+- `start_debugging` now returns promptly after attaching to a long-lived process instead of waiting for a stop event that may never occur.
+- `continue_execution` now returns as soon as the debuggee resumes while step operations continue waiting for their next stack frame.
+- Fork pull requests no longer fail extension builds when the optional artifact-comment step lacks write permission.
+
+### Dependencies
+- Updated `@humanfs/node`, `@humanfs/core`, `fast-uri`, and `qs`.
+
 ## [2.3.0] - 2026-07-28
 
 ### Changed

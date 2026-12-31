@@ -3,26 +3,19 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
-import * as os from 'os';
-
-export interface BaseAgentInfo {
-    id: string;
-    name: string;
-    displayName: string;
-    configPath: string;
-    configFormat: 'json' | 'toml';
-}
-
-export interface JsonAgentInfo extends BaseAgentInfo {
-    configFormat: 'json';
-    mcpServerFieldName: string; 
-}
-
-export interface TomlAgentInfo extends BaseAgentInfo {
-    configFormat: 'toml';
-}
-
-export type AgentInfo = JsonAgentInfo | TomlAgentInfo;
+import {
+    AgentInfo,
+    getSupportedAgents,
+    JsonAgentInfo,
+    TomlAgentInfo
+} from './agentCatalog';
+import {
+    getDebugSkillInstallTargets,
+    installDebugSkill
+} from './debugSkillInstaller';
+import { selectCopilotDebugMcpHost } from '../cli/copilotMcpConfig';
+import { logger } from './logger';
+export { AgentInfo, JsonAgentInfo, TomlAgentInfo } from './agentCatalog';
 
 export interface MCPServerConfig {
     type: string;
@@ -178,54 +171,6 @@ export class AgentConfigurationManager {
     }
 
     /**
-     * Get cross-platform configuration base path
-     */
-    private getConfigBasePath(): string {
-        const platform = os.platform();
-        const userHome = os.homedir();
-        
-        switch (platform) {
-            case 'win32': // Windows
-                return process.env.APPDATA || path.join(userHome, 'AppData', 'Roaming');
-            case 'darwin': // MacOS
-                return path.join(userHome, 'Library', 'Application Support');
-            case 'linux': // Linux
-                return process.env.XDG_CONFIG_HOME || path.join(userHome, '.config');
-            default:
-                // Fallback to Windows-style for unknown platforms
-                console.warn(`Unknown platform: ${platform}, using Windows config path`);
-                return process.env.APPDATA || path.join(userHome, 'AppData', 'Roaming');
-        }
-    }
-
-    private getCodexConfigPath(): string {
-        const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
-        return path.join(codexHome, 'config.toml');
-    }
-
-    private getCopilotCliConfigPath(): string {
-        const copilotHome = process.env.COPILOT_HOME || path.join(os.homedir(), '.copilot');
-        return path.join(copilotHome, 'mcp-config.json');
-    }
-
-    /**
-     * Personal skill install targets, following the Agent Skills open standard
-     * (agentskills.io). `~/.agents/skills/` is the cross-agent location honored
-     * by skills-compatible harnesses (including VS Code agent mode and Copilot
-     * CLI); we also install into `~/.copilot/skills/` when a Copilot home exists.
-     * See issue #105.
-     */
-    private getSkillInstallTargets(): string[] {
-        const home = os.homedir();
-        const targets = [path.join(home, '.agents', 'skills', 'debug-live')];
-        const copilotHome = process.env.COPILOT_HOME || path.join(home, '.copilot');
-        if (fs.existsSync(copilotHome)) {
-            targets.push(path.join(copilotHome, 'skills', 'debug-live'));
-        }
-        return targets;
-    }
-
-    /**
      * Path to the debugmcp skill bundled with the extension.
      */
     private getBundledSkillPath(): string {
@@ -244,23 +189,20 @@ export class AgentConfigurationManager {
         const bundledSkillPath = this.getBundledSkillPath();
 
         if (!fs.existsSync(bundledSkillPath)) {
-            console.warn(`Bundled debugmcp skill not found at ${bundledSkillPath}; skipping skill install`);
+            logger.warn(`Bundled debugmcp skill not found at ${bundledSkillPath}; skipping skill install`);
             return null;
         }
 
         let primaryDestination: string | null = null;
-        for (const destination of this.getSkillInstallTargets()) {
-            const skillsDir = path.dirname(destination);
+        for (const destination of getDebugSkillInstallTargets()) {
             try {
-                await fs.promises.mkdir(skillsDir, { recursive: true });
-                await fs.promises.cp(bundledSkillPath, destination, { recursive: true, force: true });
-                console.log(`Installed debugmcp skill at ${destination}`);
-                await this.removeLegacySkills(skillsDir);
+                await installDebugSkill(bundledSkillPath, destination);
+                logger.info(`Installed debugmcp skill at ${destination}`);
                 if (!primaryDestination) {
                     primaryDestination = destination;
                 }
             } catch (error) {
-                console.warn(`Failed to install debugmcp skill at ${destination}:`, error);
+                logger.warn(`Failed to install debugmcp skill at ${destination}:`, error);
             }
         }
 
@@ -268,95 +210,10 @@ export class AgentConfigurationManager {
     }
 
     /**
-     * Remove stale skill copies from earlier builds (`debug` in 1.2.0, later
-     * `really-debug`) so users don't end up with competing entries alongside
-     * the current `debug-live` skill.
-     */
-    private async removeLegacySkills(skillsDir: string): Promise<void> {
-        const legacyDestinations = [
-            path.join(skillsDir, 'debug'),
-            path.join(skillsDir, 'really-debug'),
-        ];
-        for (const legacyDestination of legacyDestinations) {
-            if (fs.existsSync(legacyDestination)) {
-                try {
-                    await fs.promises.rm(legacyDestination, { recursive: true, force: true });
-                    console.log(`Removed legacy debugmcp skill at ${legacyDestination}`);
-                } catch (cleanupError) {
-                    console.warn(`Failed to remove legacy debugmcp skill at ${legacyDestination}:`, cleanupError);
-                }
-            }
-        }
-    }
-
-    /**
      * Get list of supported agents
      */
     private async getSupportedAgents(): Promise<AgentInfo[]> {
-        const configBasePath = this.getConfigBasePath();
-        const platform = os.platform();
-        
-        console.log(`Detected platform: ${platform}, using config base path: ${configBasePath}`);
-        
-        const agents: AgentInfo[] = [
-            {
-                id: 'cline',
-                name: 'cline',
-                displayName: 'Cline',
-                configPath: path.join(configBasePath, 'Code', 'User', 'globalStorage', 'saoudrizwan.claude-dev', 'settings', 'cline_mcp_settings.json'),
-                configFormat: 'json',
-                mcpServerFieldName: 'mcpServers'
-            },
-            {
-                id: 'roo',
-                name: 'roo',
-                displayName: 'Roo Code',
-                configPath: path.join(configBasePath, 'Code', 'User', 'globalStorage', 'rooveterinaryinc.roo-cline', 'settings', 'mcp_settings.json'),
-                configFormat: 'json',
-                mcpServerFieldName: 'mcpServers'
-            },
-            {
-                id: 'copilot',
-                name: 'copilot',
-                displayName: 'GitHub Copilot',
-                configPath: path.join(configBasePath, 'Code', 'User', 'mcp.json'),
-                configFormat: 'json',
-                mcpServerFieldName: 'servers'
-            },
-            {
-                id: 'copilot-cli',
-                name: 'copilot-cli',
-                displayName: 'GitHub Copilot CLI',
-                configPath: this.getCopilotCliConfigPath(),
-                configFormat: 'json',
-                mcpServerFieldName: 'mcpServers'
-            },
-            {
-                id: 'cursor',
-                name: 'cursor',
-                displayName: 'Cursor',
-                configPath: path.join(configBasePath, 'Cursor', 'User', 'globalStorage', 'cursor.mcp', 'settings', 'mcp_settings.json'),
-                configFormat: 'json',
-                mcpServerFieldName: 'mcpServers'
-            },
-            {
-                id: 'antigravity',
-                name: 'antigravity',
-                displayName: 'Antigravity',
-                configPath: path.join(os.homedir(), '.gemini', 'antigravity', 'mcp_config.json'),
-                configFormat: 'json',
-                mcpServerFieldName: 'mcpServers'
-            },
-            {
-                id: 'codex',
-                name: 'codex',
-                displayName: 'Codex',
-                configPath: this.getCodexConfigPath(),
-                configFormat: 'toml'
-            }
-        ];
-
-        return agents;
+        return getSupportedAgents();
     }
 
     /**
@@ -368,6 +225,17 @@ export class AgentConfigurationManager {
             	type: 'http',
             	url: this.getMCPServerUrl(),
             	tools: ['*']
+            };
+        }
+
+        if (agent?.id === 'claude-code') {
+            // Claude Code's mcpServers schema only recognizes `type`/`url`/`headers`;
+            // `streamableHttp` (the shape the other JSON agents below use) isn't one of
+            // its accepted type values. Its docs treat `http` and `streamable-http` as
+            // aliases for the same Streamable HTTP transport DebugMCP speaks.
+            return {
+                type: 'http',
+                url: this.getMCPServerUrl()
             };
         }
 
@@ -389,6 +257,8 @@ export class AgentConfigurationManager {
      * This should be called on extension activation to ensure backward compatibility
      */
     public async migrateExistingConfigurations(): Promise<void> {
+        // Remote hosts may have no desktop agent config, but still need the skill.
+        await this.ensureSkillRegistered();
         const agents = await this.getSupportedAgents();
         let migrationCount = 0;
 
@@ -412,12 +282,6 @@ export class AgentConfigurationManager {
                         console.log(`Successfully migrated ${agent.displayName} configuration`);
                     }
 
-                    // Back-compat: existing Codex users had only the MCP server registered.
-                    // If DebugMCP is configured, also ensure the bundled skill is installed.
-                    if (this.hasCodexDebugMCPSection(configContent)) {
-                        await this.ensureSkillRegistered();
-                    }
-
                     continue;
                 }
 
@@ -436,11 +300,11 @@ export class AgentConfigurationManager {
                     continue; // DebugMCP not configured for this agent
                 }
 
-                // Check if it's using the old SSE configuration
+                // Claude Code's HTTP transport is current; still migrate legacy SSE endpoints.
                 const needsMigration = agent.id === 'copilot-cli'
                     ? debugmcpConfig.type !== 'http' || (debugmcpConfig.url && debugmcpConfig.url.endsWith('/sse'))
                     : debugmcpConfig.type === 'sse' ||
-                    debugmcpConfig.type === 'http' ||
+                    (debugmcpConfig.type === 'http' && agent.id !== 'claude-code') ||
                     (debugmcpConfig.url && debugmcpConfig.url.endsWith('/sse'));
 
                 if (needsMigration) {
@@ -465,9 +329,6 @@ export class AgentConfigurationManager {
                     console.log(`Successfully migrated ${agent.displayName} configuration`);
                 }
 
-                // Back-compat: existing users had only the MCP server registered.
-                // If DebugMCP is configured, also ensure the bundled skill is installed.
-                await this.ensureSkillRegistered();
             } catch (error) {
                 console.error(`Error migrating config for ${agent.name}:`, error);
                 // Continue with other agents even if one fails
@@ -491,13 +352,8 @@ export class AgentConfigurationManager {
         try {
             await this.installDebugMCPSkill();
         } catch (error) {
-            console.warn('Failed to ensure skill installation:', error);
+            logger.warn('Failed to ensure skill installation:', error);
         }
-    }
-
-    private hasCodexDebugMCPSection(configContent: string): boolean {
-        const lines = configContent.replace(/\r\n/g, '\n').split('\n');
-        return lines.some(line => isCodexDebugMCPSectionHeader(line));
     }
 
     private shouldMigrateCodexConfig(configContent: string): boolean {
@@ -550,11 +406,19 @@ export class AgentConfigurationManager {
 
             const fieldName = agent.mcpServerFieldName;
             try {
-                await upsertJsonDebugMCPConfigFile(
-                    agent.configPath,
-                    fieldName,
-                    this.getDebugMCPConfig(agent)
-                );
+                if (agent.id === 'copilot-cli') {
+                    await selectCopilotDebugMcpHost(agent.configPath, {
+                        type: 'http',
+                        url: this.getMCPServerUrl(),
+                        tools: ['*']
+                    });
+                } else {
+                    await upsertJsonDebugMCPConfigFile(
+                        agent.configPath,
+                        fieldName,
+                        this.getDebugMCPConfig(agent)
+                    );
+                }
             } catch (error) {
                 if (!(error instanceof SyntaxError)) {
                     throw error;

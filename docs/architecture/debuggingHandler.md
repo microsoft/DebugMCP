@@ -1,8 +1,17 @@
 # DebuggingHandler
 
+## Output retrieval
+
+`handleGetDebugOutput` delegates filtered, session-scoped reads to the host's
+bounded output buffer without changing debugger state. The router and control
+server preserve session IDs, filters, and cursors when forwarding to the selected
+VS Code window. Capture-disabled and invalid-cursor errors remain explicit.
+
 ## Purpose
 
-High-level orchestration layer that coordinates debugging operations between the MCP server and VS Code's debug API. Handles the asynchronous nature of debugging by implementing state change detection.
+Host-neutral orchestration layer that coordinates debugging operations between
+the MCP server and an injected executor. The executor may use VS Code's debug
+API or host a DAP adapter directly in the standalone CLI.
 
 ## Motivation
 
@@ -43,21 +52,64 @@ Debugging is inherently asynchronous - when you step over a line, the debugger t
 After executing a debug command (step over, continue, etc.), the handler:
 1. Captures "before" state
 2. Executes the command via executor
-3. Polls for state changes using exponential backoff
+3. Polls for state changes at short bounded intervals
 4. Returns the "after" state when a meaningful change is detected
 
-### Exponential Backoff
+### Bounded Polling
 
-Polling starts at 1 second intervals and increases exponentially (capped at 10 seconds for session activation, 1 second for state changes). Jitter is added to prevent thundering herd issues.
+State-change polling uses short bounded intervals so either executor can expose
+new stopped/running state without the handler depending on host-specific event
+APIs. Session activation remains delegated to the executor, which can use its
+native VS Code or DAP events.
 
 ### Meaningful State Changes
 
-A state change is considered meaningful when any of these change:
+A fresh observed stopped-event sequence completes a step, even at the same source
+line with reused frame IDs, or with no source/stack at all. Resuming or refreshing
+the UI alone does not complete a step. Session termination also completes the
+wait. The VS Code and CLI executors supply the same internal snapshot marker.
+
+When neither snapshot has an observed stopped-event sequence, the compatibility
+fallback considers changes to:
 - Session active status
 - Current file path
 - Current line number
 - Frame name (function/method)
 - Frame ID
+- Thread ID
+
+### Paused State and Pause Requests
+
+Paused status uses the executor's observed stopped/running state, independently
+of source and stack availability. If execution state has not been observed (for
+example, a session that predates tracking), an active frame/thread context is the
+fallback. A bare selected thread alone is not proof of a stop.
+Native/disassembly frames, unavailable local files, and empty stacks can all
+occur while stopped. Status waits and navigation use this same distinction;
+losing source information alone is not a resume.
+
+`handlePause()` is idempotent for an already-paused session: it returns the current
+state without issuing another pause or waiting for a location change. For a
+running session, it dispatches pause and waits for a stopped state or session
+termination, bounded by the operation timeout.
+
+### Restart Completion
+
+`handleRestart()` races the executor's acknowledgement against observation of a
+fresh stopped-event sequence in the same session, bounded by the operation
+timeout. An acknowledgement returns success without an arbitrary settling delay.
+A fresh stop returns an explicit **completion unconfirmed** result, not success:
+execution was observed after the request, but this does not prove that all
+restart commands succeeded. Existing paused state, source/UI changes, continued
+events alone, and stops in another session do not qualify.
+
+If neither signal arrives, the handler reports a timeout explaining that
+the target may already have restarted and the underlying request was not
+cancelled. It does not automatically retry or stop the session. This protects
+both hosts from an unresponsive restart; notably, Cortex-Debug v1.12.1 omits its
+successful DAP restart response. Actual command failures received before the
+result still propagate. A later rejection after an unconfirmed result is logged;
+the underlying request is not cancelled. Polling stops when the call returns.
 
 ### Root Cause Analysis
 
@@ -103,5 +155,14 @@ Recursive expansion is bounded to 100 child fields total per response, shared ac
 ## Error Handling
 
 All operations wrap errors with context about what operation failed, enabling AI agents to understand and potentially recover from failures.
+Startup preserves task/configuration errors from the executor instead of
+replacing them with an extension-installation hint. Readiness listeners are
+started only after configuration resolution and cancelled when the startup
+operation finishes or fails. Test-dispatch failures propagate as errors rather
+than being interpreted as successful test completion.
 Expression evaluation also distinguishes an adapter error from a successful
 command whose result/output was not captured.
+
+## Variable inspection
+
+For `ruby_lsp` sessions, Ruby scalar values keep their result even when rdbg attaches metadata children. Synthetic `#class` and `%ancestors` children are omitted only for Ruby. Existing secret redaction and names/types-only descendant rendering remain in force.

@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 
 import * as vscode from 'vscode';
+import * as path from 'path';
 import { randomUUID } from 'node:crypto';
 import { DebugMCPServer } from './debugMCPServer';
 import { DebuggingExecutor, ConfigurationManager, DebuggingHandler } from '.';
@@ -8,6 +9,8 @@ import { ControlServer } from './controlServer';
 import { RoutingDebuggingHandler } from './routingDebuggingHandler';
 import { WorkspaceRegistry } from './utils/workspaceRegistry';
 import { AgentConfigurationManager } from './utils/agentConfigurationManager';
+import { DebugSessionTracker } from './utils/debugSessionTracker';
+import { DebugOutputBuffer } from './utils/debugOutputBuffer';
 import { logger, LogLevel } from './utils/logger';
 
 let mcpServer: DebugMCPServer | null = null;
@@ -22,10 +25,23 @@ const HEARTBEAT_INTERVAL_MS = 15_000;
 const ROUTER_RETRY_INTERVAL_MS = 5_000;
 
 export async function activate(context: vscode.ExtensionContext) {
+    const outputChannel = vscode.window.createOutputChannel('DebugMCP', { log: true });
+    context.subscriptions.push(outputChannel);
+    logger.setSink(outputChannel);
     // Initialize logging first
     logger.info('DebugMCP extension is now active!');
-    logger.logSystemInfo();
+    logger.logSystemInfo(`VS Code ${vscode.version}`);
     logger.logEnvironment();
+
+    const debugOutput = new DebugOutputBuffer(() =>
+        vscode.workspace.getConfiguration('debugmcp').get<boolean>('captureDebugOutput', false));
+    const debugSessionTracker = new DebugSessionTracker(vscode.debug, debugOutput);
+    context.subscriptions.push(debugSessionTracker);
+    context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(event => {
+        if (event.affectsConfiguration('debugmcp.captureDebugOutput')) {
+            debugOutput.clear();
+        }
+    }));
 
     const config = vscode.workspace.getConfiguration('debugmcp');
     const timeoutInSeconds = config.get<number>('timeoutInSeconds', 180);
@@ -64,7 +80,7 @@ export async function activate(context: vscode.ExtensionContext) {
         // advertises its workspace folders. The window that wins the public port
         // becomes the router and proxies each session to the control server of
         // the window owning the requested workspace.
-        const executor = new DebuggingExecutor();
+        const executor = new DebuggingExecutor(debugSessionTracker);
         const configManager = new ConfigurationManager();
         const localHandler = new DebuggingHandler(executor, configManager, timeoutInSeconds);
         const controlToken = randomUUID();
@@ -72,7 +88,8 @@ export async function activate(context: vscode.ExtensionContext) {
         controlServer = new ControlServer(localHandler, controlToken);
         const controlPort = await controlServer.start();
 
-        registry = new WorkspaceRegistry();
+        const registryDir = path.join(context.globalStorageUri.fsPath, 'window-registry');
+        registry = new WorkspaceRegistry(process.pid, registryDir);
         const registerSelf = () => {
             registry?.register({
                 controlPort,

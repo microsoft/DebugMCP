@@ -2,8 +2,12 @@
 
 import * as vscode from 'vscode';
 import { DebugState, StackFrame } from './debugState';
+import { DebugBreakpoint, DebugConfiguration, DebugSessionInfo } from './debugTypes';
 import { logger } from './utils/logger';
 import { withTimeout } from './utils/withTimeout';
+import { getDebugStartupContext, startDebuggingWithDiagnostics } from './utils/debugStartup';
+import { DebugSessionTracker } from './utils/debugSessionTracker';
+import { DebugOutputBuffer, IDebugOutputQuery } from './utils/debugOutputBuffer';
 
 /**
  * Outcome of dispatching `testing.debugAtCursor`.
@@ -23,27 +27,34 @@ export interface TestDebugDispatch {
 /**
  * Interface for debugging execution operations
  */
+export interface VariableChildrenOptions {
+    indexedVariables?: number;
+}
+
 export interface IDebuggingExecutor {
-    startDebugging(workingDirectory: string, config: string | vscode.DebugConfiguration): Promise<boolean>;
+    startDebugging(workingDirectory: string, config: string | DebugConfiguration): Promise<boolean>;
     debugTestAtCursor(fileFullPath: string, testName: string): Promise<TestDebugDispatch>;
-    stopDebugging(session?: vscode.DebugSession): Promise<void>;
+    stopDebugging(session?: DebugSessionInfo): Promise<void>;
     stepOver(): Promise<void>;
     stepInto(): Promise<void>;
     stepOut(): Promise<void>;
     continue(): Promise<void>;
     pause(): Promise<void>;
     restart(): Promise<void>;
-    addBreakpoint(uri: vscode.Uri, line: number, condition?: string, logMessage?: string): Promise<void>;
-    removeBreakpoint(uri: vscode.Uri, line: number): Promise<void>;
+    addBreakpoint(fileFullPath: string, line: number, condition?: string, logMessage?: string): Promise<void>;
+    removeBreakpoint(fileFullPath: string, line: number): Promise<void>;
     getCurrentDebugState(numNextLines: number): Promise<DebugState>;
     getVariables(frameId: number, scope?: 'local' | 'global' | 'all'): Promise<any>;
-    getVariableChildren(variablesReference: number): Promise<any[]>;
+    getVariableChildren(variablesReference: number, options?: VariableChildrenOptions): Promise<any[]>;
     evaluateExpression(expression: string, frameId: number): Promise<any>;
-    getBreakpoints(): readonly vscode.Breakpoint[];
-    clearAllBreakpoints(): void;
+    getBreakpoints(): readonly DebugBreakpoint[];
+    clearAllBreakpoints(): Promise<void> | void;
     hasActiveSession(): Promise<boolean>;
-    getActiveSession(): vscode.DebugSession | undefined;
-    waitForDebugSessionReady(timeoutMs: number): Promise<'stopped' | 'terminated' | 'timeout' | 'no-session' | 'attached'>;
+    getActiveSession(): DebugSessionInfo | undefined;
+    getActiveFrameId?(): number | undefined;
+    getDebugOutput?(query: IDebugOutputQuery): ReturnType<DebugOutputBuffer['read']>;
+    waitForDebugSessionReady(timeoutMs: number, signal?: AbortSignal): Promise<'stopped' | 'terminated' | 'timeout' | 'no-session' | 'attached'>;
+    dispose?(): Promise<void> | void;
 }
 
 /**
@@ -54,6 +65,15 @@ export class DebuggingExecutor implements IDebuggingExecutor {
     // Cap each DAP request so an unresponsive adapter can't hang the caller.
     // Kept small relative to the router/tool backstops so it fails fast.
     private static readonly DAP_REQUEST_TIMEOUT_MS = 30_000;
+
+    constructor(private readonly sessionTracker?: DebugSessionTracker) {}
+
+    public getDebugOutput(query: IDebugOutputQuery): ReturnType<DebugOutputBuffer['read']> {
+        if (!this.sessionTracker) {
+            throw new Error('Debug output capture is not configured for this executor.');
+        }
+        return this.sessionTracker.output.read(query);
+    }
 
     /**
      * Issue a DAP request with an upper time bound, rejecting if the adapter
@@ -79,11 +99,17 @@ export class DebuggingExecutor implements IDebuggingExecutor {
      */
     public async startDebugging(
         workingDirectory: string, 
-        config: string | vscode.DebugConfiguration
+        config: string | DebugConfiguration
     ): Promise<boolean> {
         try {
             const workspaceFolder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(workingDirectory));
-            return await vscode.debug.startDebugging(workspaceFolder, config);
+            return await startDebuggingWithDiagnostics(
+                () => vscode.debug.startDebugging(
+                    workspaceFolder,
+                    config as string | vscode.DebugConfiguration
+                ),
+                getDebugStartupContext(config as string | vscode.DebugConfiguration, workspaceFolder)
+            );
         } catch (error) {
             throw new Error(`Failed to start debugging: ${error}`);
         }
@@ -137,6 +163,7 @@ export class DebuggingExecutor implements IDebuggingExecutor {
             .then(() => undefined)
             .catch(err => {
                 logger.error(`testing.debugAtCursor failed: ${err}`);
+                throw err;
             });
         return { started: true, runComplete };
     }
@@ -245,9 +272,12 @@ export class DebuggingExecutor implements IDebuggingExecutor {
     /**
      * Stop the debugging session
      */
-    public async stopDebugging(session?: vscode.DebugSession): Promise<void> {
+    public async stopDebugging(session?: DebugSessionInfo): Promise<void> {
         try {
-            const activeSession = session || vscode.debug.activeDebugSession;
+            const currentSession = vscode.debug.activeDebugSession;
+            const activeSession = !session || currentSession?.id === session.id
+                ? currentSession
+                : undefined;
             if (activeSession) {
                 await vscode.debug.stopDebugging(activeSession);
             }
@@ -330,8 +360,9 @@ export class DebuggingExecutor implements IDebuggingExecutor {
      * evaluates to true. An optional logMessage makes it a logpoint that logs
      * the message (with {expressions} interpolated) instead of pausing.
      */
-    public async addBreakpoint(uri: vscode.Uri, line: number, condition?: string, logMessage?: string): Promise<void> {
+    public async addBreakpoint(fileFullPath: string, line: number, condition?: string, logMessage?: string): Promise<void> {
         try {
+            const uri = vscode.Uri.file(fileFullPath);
             const breakpoint = new vscode.SourceBreakpoint(
                 new vscode.Location(uri, new vscode.Position(line - 1, 0)),
                 true,
@@ -348,8 +379,9 @@ export class DebuggingExecutor implements IDebuggingExecutor {
     /**
      * Remove a breakpoint from specified location
      */
-    public async removeBreakpoint(uri: vscode.Uri, line: number): Promise<void> {
+    public async removeBreakpoint(fileFullPath: string, line: number): Promise<void> {
         try {
+            const uri = vscode.Uri.file(fileFullPath);
             const breakpoints = vscode.debug.breakpoints.filter(bp => {
                 if (bp instanceof vscode.SourceBreakpoint) {
                     return bp.location.uri.toString() === uri.toString() && 
@@ -374,30 +406,56 @@ export class DebuggingExecutor implements IDebuggingExecutor {
         
         try {
             const activeSession = vscode.debug.activeDebugSession;
-            if (activeSession) {
+            if (activeSession && !this.sessionTracker?.hasSessionEnded(activeSession)) {
                 state.sessionActive = true;
                 state.updateConfigurationName(activeSession.configuration.name ?? null);
                 
-                const activeStackItem = vscode.debug.activeStackItem;
-                if (activeStackItem && 'frameId' in activeStackItem) {
+                const selectedItem = vscode.debug.activeStackItem;
+                const activeStackItem = selectedItem?.session.id === activeSession.id ? selectedItem : undefined;
+                const revision = this.sessionTracker?.getRevision(activeSession.id);
+                state.paused = this.sessionTracker?.getPausedState(activeSession.id, activeStackItem?.threadId) ?? null;
+                if (state.paused !== false && activeStackItem && 'frameId' in activeStackItem) {
                     state.updateContext(activeStackItem.frameId, activeStackItem.threadId);
 
-                    // Pull the current location from the debug adapter's top stack
+                    // Pull the current location from the debug adapter's selected stack
                     // frame (via stackTrace) instead of scraping the active text
                     // editor. VS Code updates the editor cursor/selection
                     // asynchronously after a stop and only for the focused editor,
                     // so reading it here was both racy (it lagged the actual stop)
                     // and wrong when focus was elsewhere — the source of stale
                     // "current line" reports. The DAP frame is ground truth.
-                    const topFrame = await this.extractFrameName(activeSession, activeStackItem.frameId, state);
+                    const selectedFrame = await this.extractFrameName(activeSession, activeStackItem.frameId, state);
 
-                    if (topFrame?.path && typeof topFrame.line === 'number') {
-                        await this.populateLocationFromFrame(state, topFrame.path, topFrame.line, numNextLines);
+                    if (selectedFrame?.path && typeof selectedFrame.line === 'number') {
+                        await this.populateLocationFromFrame(state, selectedFrame.path, selectedFrame.line, numNextLines);
                     }
                 }
+
+                // Stack/source requests can finish after the target has resumed
+                // or exited. Do not return the now-invalid stopped context.
+                const currentSession = vscode.debug.activeDebugSession;
+                const selectedCurrentItem = vscode.debug.activeStackItem;
+                const currentItem = selectedCurrentItem?.session.id === currentSession?.id ? selectedCurrentItem : undefined;
+                const sessionActive = currentSession !== undefined && !this.sessionTracker?.hasSessionEnded(currentSession);
+                const paused = sessionActive && currentSession
+                    ? this.sessionTracker?.getPausedState(currentSession.id, currentItem?.threadId) ?? null
+                    : null;
+                if (!sessionActive || currentSession?.id !== activeSession.id || paused === false ||
+                    this.sessionTracker?.getRevision(activeSession.id) !== revision ||
+                    !currentItem || !('frameId' in currentItem) ||
+                    !activeStackItem || !('frameId' in activeStackItem) ||
+                    currentItem.frameId !== activeStackItem.frameId || currentItem.threadId !== activeStackItem.threadId) {
+                    state.reset();
+                    state.sessionActive = sessionActive;
+                    state.updateConfigurationName(sessionActive ? currentSession?.configuration.name ?? null : null);
+                }
+                state.paused = paused;
+                state.stopSequence = sessionActive && currentSession
+                    ? this.sessionTracker?.getStopSequence(currentSession.id, currentItem?.threadId) ?? null
+                    : null;
             }
         } catch (error) {
-            console.log('Unable to get debug state:', error);
+            logger.error('Unable to get debug state:', error);
         }
         
         // Populate breakpoints as compact "fileName:line" strings
@@ -418,9 +476,9 @@ export class DebuggingExecutor implements IDebuggingExecutor {
     /**
      * Extract frame name and stack trace from the current debug session.
      *
-     * Returns the top frame's source location ({ path, line, column }) so the
-     * caller can report the authoritative current position without scraping the
-     * editor. Returns undefined if no stack frame is available.
+     * Returns the selected frame's source location ({ path, line, column }) so
+     * its metadata matches the evaluation context without scraping the editor.
+     * Returns undefined if the selected frame is not in the retrieved stack.
      */
     private async extractFrameName(
         session: vscode.DebugSession,
@@ -435,10 +493,6 @@ export class DebuggingExecutor implements IDebuggingExecutor {
             });
 
             if (stackTraceResponse?.stackFrames && stackTraceResponse.stackFrames.length > 0) {
-                // Extract frame name from current frame
-                const currentFrame = stackTraceResponse.stackFrames[0];
-                state.updateFrameName(currentFrame.name || null);
-
                 // Build stack trace array
                 const stackTrace: StackFrame[] = stackTraceResponse.stackFrames.map((frame: any) => ({
                     name: frame.name || 'unknown',
@@ -449,8 +503,14 @@ export class DebuggingExecutor implements IDebuggingExecutor {
 
                 state.updateStackTrace(stackTrace);
 
+                const currentFrame = stackTraceResponse.stackFrames.find((frame: { id: number }) => frame.id === frameId);
+                if (!currentFrame) {
+                    return undefined;
+                }
+                state.updateFrameName(currentFrame.name || null);
+
                 // DAP line/column are 1-based (VS Code's default). Hand the raw
-                // top-frame location back to the caller for location reporting.
+                // selected-frame location back to the caller for location reporting.
                 return {
                     path: currentFrame.source?.path,
                     line: currentFrame.line,
@@ -551,7 +611,10 @@ export class DebuggingExecutor implements IDebuggingExecutor {
      * handler only reads children for variables explicitly requested by the
      * caller, rather than recursively dumping every value in scope.
      */
-    public async getVariableChildren(variablesReference: number): Promise<any[]> {
+    public async getVariableChildren(
+        variablesReference: number,
+        options: VariableChildrenOptions = {}
+    ): Promise<any[]> {
         if (variablesReference <= 0) {
             return [];
         }
@@ -562,9 +625,23 @@ export class DebuggingExecutor implements IDebuggingExecutor {
                 throw new Error('No active debug session');
             }
 
-            const response = await this.dapRequest(activeSession, 'variables', {
-                variablesReference
-            });
+            const indexedVariables = Number(options.indexedVariables) || 0;
+            if (indexedVariables > 0) {
+                const indexed = await this.dapRequest(activeSession, 'variables', {
+                    variablesReference,
+                    filter: 'indexed',
+                    start: 0,
+                    count: indexedVariables
+                });
+                // The named count is optional. Always request this group so
+                // containers with custom properties retain those children too.
+                const named = await this.dapRequest(activeSession, 'variables', {
+                    variablesReference,
+                    filter: 'named'
+                });
+                return [ ...(indexed?.variables ?? []), ...(named?.variables ?? []) ];
+            }
+            const response = await this.dapRequest(activeSession, 'variables', { variablesReference });
             return response?.variables || [];
         } catch (error) {
             throw new Error(`Failed to expand variable: ${error}`);
@@ -704,14 +781,22 @@ export class DebuggingExecutor implements IDebuggingExecutor {
     /**
      * Get all active breakpoints
      */
-    public getBreakpoints(): readonly vscode.Breakpoint[] {
-        return vscode.debug.breakpoints;
+    public getBreakpoints(): readonly DebugBreakpoint[] {
+        return vscode.debug.breakpoints
+            .filter((breakpoint): breakpoint is vscode.SourceBreakpoint =>
+                breakpoint instanceof vscode.SourceBreakpoint)
+            .map(breakpoint => ({
+                fileFullPath: breakpoint.location.uri.fsPath,
+                line: breakpoint.location.range.start.line + 1,
+                condition: breakpoint.condition,
+                logMessage: breakpoint.logMessage
+            }));
     }
 
     /**
      * Clear all breakpoints
      */
-    public clearAllBreakpoints(): void {
+    public async clearAllBreakpoints(): Promise<void> {
         const breakpoints = vscode.debug.breakpoints;
         if (breakpoints.length > 0) {
             vscode.debug.removeBreakpoints(breakpoints);
@@ -728,8 +813,26 @@ export class DebuggingExecutor implements IDebuggingExecutor {
     /**
      * Get the active debug session
      */
-    public getActiveSession(): vscode.DebugSession | undefined {
-        return vscode.debug.activeDebugSession;
+    public getActiveSession(): DebugSessionInfo | undefined {
+        const session = vscode.debug.activeDebugSession;
+        return session ? {
+            id: session.id,
+            name: session.name,
+            type: session.type,
+            request: session.configuration.request === 'attach' ? 'attach' :
+                session.configuration.request === 'launch' ? 'launch' : undefined
+        } : undefined;
+    }
+
+    public getActiveFrameId(): number | undefined {
+        const item = vscode.debug.activeStackItem;
+        const session = vscode.debug.activeDebugSession;
+        if (this.sessionTracker && (!session || this.sessionTracker.hasSessionEnded(session) ||
+            item?.session.id !== session.id ||
+            this.sessionTracker.getPausedState(session.id, item?.threadId) === false)) {
+            return undefined;
+        }
+        return item && 'frameId' in item ? item.frameId : undefined;
     }
 
     /**
@@ -751,16 +854,17 @@ export class DebuggingExecutor implements IDebuggingExecutor {
      * start *and* terminate inside a polling interval.
      */
     public async waitForDebugSessionReady(
-        timeoutMs: number
+        timeoutMs: number,
+        signal?: AbortSignal
     ): Promise<'stopped' | 'terminated' | 'timeout' | 'no-session' | 'attached'> {
+        if (signal?.aborted) {
+            return 'no-session';
+        }
         // Helper: a session is only truly "stopped and actionable" when we have
         // a DebugStackFrame (frameId present). A bare DebugThread means a thread
         // is selected but the adapter hasn't published a frame yet — calling
         // stackTrace/variables at that point can stall or return empty.
-        const isStoppedWithFrame = () => {
-            const item = vscode.debug.activeStackItem;
-            return !!item && 'frameId' in item;
-        };
+        const isStoppedWithFrame = () => this.getActiveFrameId() !== undefined;
 
         if (isStoppedWithFrame()) {
             return 'stopped';
@@ -794,6 +898,12 @@ export class DebuggingExecutor implements IDebuggingExecutor {
                     settle(trackedSession ? 'timeout' : 'no-session');
                 }, timeoutMs);
 
+                if (signal) {
+                    const abort = () => settle('no-session');
+                    signal.addEventListener('abort', abort, { once: true });
+                    subscriptions.push(new vscode.Disposable(() => signal.removeEventListener('abort', abort)));
+                }
+
                 subscriptions.push(
                     vscode.debug.onDidStartDebugSession(session => {
                         logger.info(`onDidStartDebugSession: ${session.name}`);
@@ -821,7 +931,7 @@ export class DebuggingExecutor implements IDebuggingExecutor {
                         // Only resolve when we have a stack frame. A bare
                         // DebugThread can fire while the program is still
                         // running, before the adapter publishes frame info.
-                        if (stackItem && 'frameId' in stackItem) {
+                        if (isStoppedWithFrame()) {
                             settle('stopped');
                         }
                     })

@@ -1,12 +1,25 @@
 # DebugMCPServer
 
+## Session output
+
+`get_debug_output` provides read-only, bounded access to explicitly opted-in DAP
+output in both the VS Code and standalone hosts. It requires a debug session ID
+(from `get_debug_status`) and a prefix or category filter, and returns an
+incremental session-bound cursor. Capture is disabled by default and cannot be
+enabled through this tool. See the executor documentation for opt-in controls,
+retention bounds, and redaction limitations.
+
 ## Purpose
 
-The MCP server component that exposes VS Code debugging capabilities to AI agents via the Model Context Protocol. This is the main entry point for all external AI agent communication.
+The MCP server component that exposes debugging capabilities to AI agents via
+the Model Context Protocol. It is shared by the VS Code extension and the
+standalone CLI.
 
 ## Motivation
 
-AI coding agents need a standardized way to control debuggers programmatically. MCP provides this standard, and `DebugMCPServer` implements it using the official `@modelcontextprotocol/sdk` with Streamable HTTP transport over an express HTTP server.
+AI coding agents need a standardized way to control debuggers programmatically.
+MCP provides this standard, and `DebugMCPServer` implements it using the official
+`@modelcontextprotocol/sdk` with Streamable HTTP and stdio transports.
 
 ## Responsibility
 
@@ -15,16 +28,17 @@ AI coding agents need a standardized way to control debuggers programmatically. 
 - Register documentation resources for agent guidance
 - Delegate all debugging operations to `DebuggingHandler`
 - Manage Streamable HTTP transport via `StreamableHTTPServerTransport` on configurable port (default: 3001)
+- Manage `StdioServerTransport` when launched by the standalone CLI
 
 ## Architecture Position
 
 ```
 AI Agent (MCP Client)
-        │
-        ▼ HTTP POST /mcp
+        │ HTTP or stdio
+        ▼
 ┌───────────────────┐
 │  DebugMCPServer   │  ◄── You are here
-│ (express + HTTP)  │
+│   (MCP transport) │
 └───────────────────┘
         │
         ▼ Delegates to
@@ -35,6 +49,14 @@ AI Agent (MCP Client)
 
 ## Key Concepts
 
+### Standalone CLI
+
+`src/cli/main.ts` starts this server without loading the VS Code module. It
+injects a `CliDebuggingExecutor` and `CliConfigurationManager` for each MCP
+session. The CLI can use stdio or the same loopback Streamable HTTP endpoint.
+Unlike the extension host, it requires an explicit adapter registration and
+does not use window routing.
+
 ### Multi-window routing (multiple VS Code windows / repos)
 
 The MCP endpoint uses a fixed port, but every open VS Code window activates the
@@ -43,7 +65,10 @@ extension. To avoid debugging the wrong workspace when several windows are open:
 - **Every window** starts a loopback `ControlServer` (`src/controlServer.ts`) that runs
   debug operations against *its own* `DebuggingHandler`, and advertises its workspace
   folders (plus control port + token) in a shared file registry
-  (`src/utils/workspaceRegistry.ts`).
+  (`src/utils/workspaceRegistry.ts`). The registry lives under VS Code's per-user
+  extension storage rather than the system temporary directory. On POSIX systems its
+  directory and entries are restricted to the owning user (`0700` and `0600`), and
+  entries are replaced atomically so a partial credential file is never exposed.
 - **One window** wins the public MCP port and becomes the **router**. Its per-MCP-session
   handler is a `RoutingDebuggingHandler` (`src/routingDebuggingHandler.ts`) that resolves
   the target window from the request's `workingDirectory`/`fileFullPath` and forwards the
