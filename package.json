@@ -150,7 +150,7 @@
     "@types/vscode": "^1.104.0",
     "@typescript-eslint/eslint-plugin": "^8.56.0",
     "@typescript-eslint/parser": "^8.56.0",
-    "@vscode/test-cli": "^0.0.12",
+    "@vscode/test-cli": "^0.0.16",
     "@vscode/test-electron": "^2.5.2",
     "esbuild": "^0.28.1",
     "eslint": "^10.0.1",
