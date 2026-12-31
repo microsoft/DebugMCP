@@ -146,6 +146,18 @@ suite('DAP successful resume responses (#177)', () => {
 		assert.equal(fixture.tracker.getPausedState(session.id, 0), true);
 	});
 
+	// Business Central's AL adapter answers `next` and `continue` with
+	// `"command": null, "body": null` and lowercases the commands it does name
+	// (`stacktrace`).
+	for (const [command, answered] of [['next', null], ['continue', null], ['stepIn', 'stepin']] as const) {
+		test(`${command} success resumes when the response names the command as ${answered}`, () => {
+			resumeRequest(adapter, command);
+			adapter.onDidSendMessage?.({ type: 'response', request_seq: 42, command: answered, success: true, body: null });
+			assert.equal(fixture.tracker.getPausedState(session.id), false);
+			assert.equal(fixture.tracker.getStopSequence(session.id), undefined);
+		});
+	}
+
 	test('uncorrelated, mismatched, malformed, and non-resuming responses do not resume', () => {
 		resumeResponse(adapter, 'continue');
 		resumeRequest(adapter, 'continue');

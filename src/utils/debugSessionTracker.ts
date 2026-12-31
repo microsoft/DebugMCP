@@ -13,6 +13,9 @@ interface ISessionExecutionState {
 	defaultStopSequence?: number;
 	threadStopSequences: Map<number, number>;
 	pendingResumes: Map<number, IResumeRequest>;
+	/** The stop for which VS Code has published a selected frame, or for which waiting was given up. */
+	frameSelectionSequence?: number;
+	frameSelectionWaiters: Set<() => void>;
 }
 
 interface IResumeRequest {
@@ -27,7 +30,8 @@ const RESUME_COMMANDS = new Set([
 ]);
 
 type DebugTrackerApi = Pick<typeof vscode.debug,
-	'registerDebugAdapterTrackerFactory' | 'onDidTerminateDebugSession'>;
+	'registerDebugAdapterTrackerFactory' | 'onDidTerminateDebugSession'> &
+	Partial<Pick<typeof vscode.debug, 'onDidChangeActiveStackItem'>>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -43,8 +47,10 @@ export class DebugSessionTracker implements vscode.Disposable {
 	private readonly subscriptions: vscode.Disposable[];
 	private revision = 0;
 	private disposed = false;
+	private readonly observesFrameSelection: boolean;
 
 	constructor(api: DebugTrackerApi = vscode.debug, public readonly output = new DebugOutputBuffer()) {
+		this.observesFrameSelection = api.onDidChangeActiveStackItem !== undefined;
 		this.subscriptions = [
 			api.registerDebugAdapterTrackerFactory('*', {
 				createDebugAdapterTracker: session => {
@@ -55,6 +61,7 @@ export class DebugSessionTracker implements vscode.Disposable {
 						threads: new Map(),
 						threadStopSequences: new Map(),
 						pendingResumes: new Map(),
+						frameSelectionWaiters: new Set(),
 						unscopedStop: false,
 						revision: ++this.revision
 					};
@@ -84,6 +91,10 @@ export class DebugSessionTracker implements vscode.Disposable {
 			}),
 			api.onDidTerminateDebugSession(session => this.endSession(session))
 		];
+		const frameSelection = api.onDidChangeActiveStackItem?.(item => this.observeFrameSelection(item));
+		if (frameSelection) {
+			this.subscriptions.push(frameSelection);
+		}
 	}
 
 	public getPausedState(sessionId: string, threadId?: number): boolean | undefined {
@@ -126,14 +137,80 @@ export class DebugSessionTracker implements vscode.Disposable {
 		return this.endedSessions.has(session);
 	}
 
+	/**
+	 * Resolve once VS Code has selected a stack frame for the latest observed
+	 * stop, or after `timeoutMs`.
+	 *
+	 * The `stopped` event is observed here before VS Code has requested the
+	 * call stack and focused a frame, so a state read in that window is paused
+	 * with no frame, stack or location, or still carries the previous stop's
+	 * frame. A stop that never gets a frame (no readable stack, or a stop that
+	 * keeps the existing focus) is waited for only once.
+	 */
+	public async waitForFrameSelection(sessionId: string, timeoutMs: number): Promise<void> {
+		const deadline = Date.now() + timeoutMs;
+		for (;;) {
+			const state = this.sessions.get(sessionId);
+			const stop = state ? this.pendingFrameSelection(sessionId, state) : undefined;
+			if (!state || stop === undefined) {
+				return;
+			}
+			const remaining = deadline - Date.now();
+			if (remaining <= 0) {
+				state.frameSelectionSequence = stop;
+				return;
+			}
+			await new Promise<void>(resolve => {
+				const wake = () => {
+					clearTimeout(timer);
+					state.frameSelectionWaiters.delete(wake);
+					resolve();
+				};
+				const timer = setTimeout(wake, remaining);
+				state.frameSelectionWaiters.add(wake);
+			});
+		}
+	}
+
 	public dispose(): void {
 		this.disposed = true;
 		this.subscriptions.forEach(subscription => subscription.dispose());
+		this.sessions.forEach(state => this.wakeFrameSelectionWaiters(state));
 		this.sessions.clear();
 		this.output.clear();
 	}
 
+	/** The stop sequence still waiting for a selected frame, if any. */
+	private pendingFrameSelection(sessionId: string, state: ISessionExecutionState): number | undefined {
+		if (!this.observesFrameSelection || state.stopSequence === undefined ||
+			state.frameSelectionSequence === state.stopSequence ||
+			this.getPausedState(sessionId) !== true) {
+			return undefined;
+		}
+		return state.stopSequence;
+	}
+
+	private observeFrameSelection(item: vscode.DebugThread | vscode.DebugStackFrame | undefined): void {
+		if (!item || !('frameId' in item)) {
+			return;
+		}
+		const state = this.sessions.get(item.session.id);
+		if (!state || state.stopSequence === undefined) {
+			return;
+		}
+		state.frameSelectionSequence = state.stopSequence;
+		this.wakeFrameSelectionWaiters(state);
+	}
+
+	private wakeFrameSelectionWaiters(state: ISessionExecutionState): void {
+		[...state.frameSelectionWaiters].forEach(wake => wake());
+	}
+
 	private endSession(session: vscode.DebugSession): void {
+		const state = this.sessions.get(session.id);
+		if (state) {
+			this.wakeFrameSelectionWaiters(state);
+		}
 		this.sessions.delete(session.id);
 		// Do not retain terminated sessions, but reject a lagging active UI session.
 		this.endedSessions.add(session);
@@ -203,6 +280,7 @@ export class DebugSessionTracker implements vscode.Disposable {
 		} else if (threadId !== undefined) {
 			state.threads.set(threadId, false);
 		}
+		this.wakeFrameSelectionWaiters(state);
 	}
 
 	private observeRequest(state: ISessionExecutionState, message: unknown): void {
@@ -240,10 +318,17 @@ export class DebugSessionTracker implements vscode.Disposable {
 			return;
 		}
 		state.pendingResumes.delete(message.request_seq);
-		if (message.success !== true || message.command !== request.command) {
+		// The response is already correlated by request_seq. Some adapters leave
+		// `command` and `body` empty on success or change the command's casing:
+		// Business Central's AL adapter answers `next` and `continue` with
+		// `"command": null, "body": null`. Only a command naming another request
+		// rules the response out.
+		const command = message.command ?? undefined;
+		if (message.success !== true || (command !== undefined &&
+			(typeof command !== 'string' || command.toLowerCase() !== request.command.toLowerCase()))) {
 			return;
 		}
-		const body = message.body;
+		const body = message.body ?? undefined;
 		if (body !== undefined && !isRecord(body)) {
 			logger.warn('Ignoring malformed DAP resume response.');
 			return;
@@ -280,5 +365,6 @@ export class DebugSessionTracker implements vscode.Disposable {
 			return;
 		}
 		state.revision = ++this.revision;
+		this.wakeFrameSelectionWaiters(state);
 	}
 }
